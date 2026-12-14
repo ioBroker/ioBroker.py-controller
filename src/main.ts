@@ -139,11 +139,8 @@ const SDK_PYPI_JSON = `https://pypi.org/pypi/${SDK_PACKAGE}/json`;
  * @returns the version, or null when it could not be determined
  */
 async function latestSdkOnPypi(): Promise<string | null> {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 4000);
-
     try {
-        const response = await fetch(SDK_PYPI_JSON, { signal: abort.signal });
+        const response = await fetch(SDK_PYPI_JSON, { signal: AbortSignal.timeout(4000) });
 
         if (!response.ok) {
             return null;
@@ -153,8 +150,6 @@ async function latestSdkOnPypi(): Promise<string | null> {
         return body.info?.version ?? null;
     } catch {
         return null;
-    } finally {
-        clearTimeout(timer);
     }
 }
 
@@ -360,7 +355,7 @@ class PyController extends utils.Adapter {
     /** Path to uv, if found or self-installed */
     private uvPath: string | null = null;
     /** Collects a burst of object changes into a single pass */
-    private reconcileTimer: NodeJS.Timeout | null = null;
+    private reconcileTimer: ioBroker.Timeout | undefined = undefined;
     /** Guards against a second pass starting while one is still running */
     private reconciling = false;
 
@@ -452,11 +447,13 @@ class PyController extends utils.Adapter {
      */
     private scheduleReconcile(): void {
         if (this.reconcileTimer) {
-            clearTimeout(this.reconcileTimer);
+            this.clearTimeout(this.reconcileTimer);
         }
 
-        this.reconcileTimer = setTimeout(() => {
-            this.reconcileTimer = null;
+        // The adapter's own timer: js-controller clears it when the instance stops, so a burst that
+        // arrives during shutdown cannot start a pass against a closed database connection.
+        this.reconcileTimer = this.setTimeout(() => {
+            this.reconcileTimer = undefined;
             void this.reconcileNow();
         }, 2_000);
     }
@@ -1193,7 +1190,7 @@ class PyController extends utils.Adapter {
             if (!alive?.val) {
                 return;
             }
-            await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+            await this.delay(STOP_POLL_MS);
         }
 
         // Not fatal on its own: the build may still succeed, and if it does not, the error names
@@ -1396,8 +1393,8 @@ class PyController extends utils.Adapter {
     private onUnload(callback: () => void): void {
         try {
             if (this.reconcileTimer) {
-                clearTimeout(this.reconcileTimer);
-                this.reconcileTimer = null;
+                this.clearTimeout(this.reconcileTimer);
+                this.reconcileTimer = undefined;
             }
             callback();
         } catch {

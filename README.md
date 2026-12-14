@@ -178,6 +178,28 @@ before.
 - [iobroker-python](https://github.com/ioBroker/iobroker-python) — the SDK used
   to write Python adapters.
 
+## Changelog
+<!--
+	Placeholder for the next version (at the beginning of the line):
+	### **WORK IN PROGRESS**
+-->
+### **WORK IN PROGRESS**
+* (@GermanBluefox) Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.
+* (@GermanBluefox) Windows: the virtual environment is created by the interpreter itself instead of uv's trampoline, so js-controller supervises the process the adapter really runs in -- CPU, memory and stopping it now refer to the right process
+* (@GermanBluefox) A new instance starts enabled: without a running py-controller no Python adapter starts, and Python adapters install it as a dependency
+* (@GermanBluefox) The pending-rebuild timer and the polling delay use the adapter's own timers, so nothing is left running after the instance stops
+* (@GermanBluefox) The settings lay out properly on every screen size and are translated into all languages; "uv" is no longer translated as "UV radiation"
+* (@GermanBluefox) Updated the dependencies; the integration tests run with js-controller 8 again
+
+### 0.1.2 (2026-09-08)
+* (@GermanBluefox) Fixed the virtual environment being built with the first Python on PATH, ignoring what the adapter's pyproject.toml requires
+
+### 0.1.1 (2026-09-06)
+* (@GermanBluefox) Added GUI widget for rebuilding the adapter's environment
+
+### 0.1.0 (2026-09-06)
+* (@GermanBluefox) First working release: builds and rebuilds the virtual environment of every Python adapter with uv, reports each environment as states, removes the environment of an uninstalled adapter, and lets extra packages be requested through native.userPackages
+
 ## License
 
 MIT License

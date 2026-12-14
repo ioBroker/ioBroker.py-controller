@@ -5,17 +5,25 @@
     "_info": {
       "type": "staticText",
       "text": "This adapter manages Python environments. Processes are started by js-controller.",
-      "sm": 12
+      "xs": 12,
+      "sm": 12,
+      "md": 12,
+      "lg": 12,
+      "xl": 12
     },
     "_environments": {
-        "type": "custom",
-        "url": "custom/customComponents.js",
-        "name": "PyControllerComponentSet/Components/Environments",
-        "i18n": true,
-        "bundlerType": "module",
-        "guiApi": 2,
-        "newLine": true,
-        "sm": 12
+      "type": "custom",
+      "url": "custom/customComponents.js",
+      "name": "PyControllerComponentSet/Components/Environments",
+      "i18n": true,
+      "bundlerType": "module",
+      "guiApi": 2,
+      "newLine": true,
+      "xs": 12,
+      "sm": 12,
+      "md": 12,
+      "lg": 12,
+      "xl": 12
     },
     "_installing": {
       "type": "state",
@@ -30,8 +38,11 @@
       },
       "falseText": "no",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "_installStatus": {
       "type": "state",
@@ -40,8 +51,11 @@
       "control": "text",
       "addColon": true,
       "label": "Step",
+      "xs": 12,
       "sm": 12,
       "md": 6,
+      "lg": 6,
+      "xl": 6,
       "dependsOnStates": {
         "installing": ".info.installing"
       },
@@ -56,8 +70,11 @@
       "showProcess": true,
       "timeout": 30000,
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "_rebuild": {
       "newLine": true,
@@ -74,8 +91,11 @@
       },
       "showProcess": true,
       "timeout": 300000,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "_diagnosedAt": {
       "type": "text",
@@ -83,8 +103,11 @@
       "readOnly": true,
       "hidden": "!data._diagnosedAt",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "_diagnosis": {
       "type": "table",
@@ -94,7 +117,11 @@
       "compact": true,
       "hidden": "!data._diagnosis || !data._diagnosis.length",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
+      "md": 12,
+      "lg": 12,
+      "xl": 12,
       "items": [
         {
           "type": "checkbox",
@@ -138,24 +165,33 @@
       "label": "Build missing environments automatically",
       "help": "Creates a venv as soon as a Python adapter is installed whose environment is missing.",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "downloadUv": {
       "type": "checkbox",
       "label": "Download uv automatically",
       "help": "uv creates the virtual environments and brings its own Python interpreters. If it is not installed, this adapter fetches a pinned version into iobroker-data/py/.bin/.",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "uvPath": {
       "type": "text",
       "label": "Path to uv",
       "help": "Leave empty to search PATH. uv ships its own interpreters, which avoids depending on an outdated system Python.",
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     },
     "editableInstall": {
       "type": "select",
@@ -176,8 +212,11 @@
         }
       ],
       "newLine": true,
+      "xs": 12,
       "sm": 12,
-      "md": 6
+      "md": 6,
+      "lg": 6,
+      "xl": 6
     }
   }
 }

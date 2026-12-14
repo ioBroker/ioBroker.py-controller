@@ -79,16 +79,13 @@ const PYPI = 'https://pypi.org/simple/';
  * @param url the endpoint to probe
  */
 async function defaultReachable(url: string): Promise<boolean> {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 4000);
-
+    // `AbortSignal.timeout` instead of a timer of our own: nothing to clear afterwards, and nothing
+    // left running if the adapter is stopped while the probe is still waiting.
     try {
-        await fetch(url, { method: 'HEAD', signal: abort.signal, redirect: 'follow' });
+        await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(4000), redirect: 'follow' });
         return true;
     } catch {
         return false;
-    } finally {
-        clearTimeout(timer);
     }
 }
 

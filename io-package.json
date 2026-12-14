@@ -12,6 +12,7 @@
       "it": "Controller Python",
       "es": "Controlador de Python",
       "pl": "Kontroler Pythona",
+      "uk": "Контролер Python",
       "zh-cn": "Python控制器"
     },
     "desc": {
@@ -24,6 +25,7 @@
       "it": "Gestisce gli ambienti Python per gli adattatori Python",
       "es": "Gestiona entornos de Python para adaptadores de Python",
       "pl": "Zarządza środowiskami Pythona dla adapterów Pythona",
+      "uk": "Керує середовищами Python для адаптерів Python",
       "zh-cn": "管理Python适配器的Python环境"
     },
     "authors": [
@@ -31,8 +33,9 @@
     ],
     "platform": "Javascript/Node.js",
     "mode": "daemon",
-    "enabled": false,
+    "enabled": true,
     "compact": false,
+    "nogit": true,
     "connectionType": "local",
     "dataSource": "assumption",
     "adminUI": {
@@ -44,31 +47,44 @@
       "venv",
       "uv"
     ],
-    "main": "build/main.js",
     "icon": "py-controller.svg",
-    "materialize": true,
     "type": "general",
     "dependencies": [
       {
-        "js-controller": ">7.2.2"
+        "js-controller": ">=8.0.0"
+      }
+    ],
+    "globalDependencies": [
+      {
+        "admin": ">=7.6.20"
       }
     ],
     "news": {
       "0.1.2": {
-        "en": "Fixed the virtual environment being built with the first Python on PATH, ignoring what the adapter's pyproject.toml requires",
-        "de": "Die virtuelle Umgebung wurde mit dem ersten Python im PATH gebaut, ohne das requires-python der pyproject.toml des Adapters zu beachten"
-      },
-      "0.1.1": {
-        "en": "Added GUI widget for rebuilding the adapter's environment",
-        "de": "GUI-Element zum Neubauen der Adapter-Umgebung hinzugefügt"
+        "en": "Fixed the virtual environment being built with the first Python on PATH, ignoring what the adapter's pyproject.toml requires. Added a button for rebuilding the adapters' environments",
+        "de": "Behoben: Die virtuelle Umgebung wurde mit dem ersten Python im PATH gebaut, ohne requires-python aus der pyproject.toml des Adapters zu beachten. Schaltfläche zum Neubauen der Adapter-Umgebungen hinzugefügt",
+        "ru": "Исправлено: виртуальное окружение создавалось с первым Python из PATH без учёта requires-python из pyproject.toml адаптера. Добавлена кнопка для пересоздания окружений адаптеров",
+        "pt": "Corrigido: o ambiente virtual era criado com o primeiro Python do PATH, ignorando o requires-python do pyproject.toml do adaptador. Adicionado um botão para reconstruir os ambientes dos adaptadores",
+        "nl": "Opgelost: de virtuele omgeving werd gebouwd met de eerste Python in PATH, zonder rekening te houden met requires-python in de pyproject.toml van de adapter. Knop toegevoegd om de omgevingen van de adapters opnieuw op te bouwen",
+        "fr": "Corrigé : l'environnement virtuel était créé avec le premier Python du PATH, sans tenir compte du requires-python du pyproject.toml de l'adaptateur. Ajout d'un bouton pour reconstruire les environnements des adaptateurs",
+        "it": "Corretto: l'ambiente virtuale veniva creato con il primo Python nel PATH, ignorando il requires-python del pyproject.toml dell'adattatore. Aggiunto un pulsante per ricostruire gli ambienti degli adattatori",
+        "es": "Corregido: el entorno virtual se creaba con el primer Python del PATH, sin tener en cuenta el requires-python del pyproject.toml del adaptador. Se añadió un botón para reconstruir los entornos de los adaptadores",
+        "pl": "Naprawiono: środowisko wirtualne było budowane z pierwszym Pythonem z PATH, bez uwzględnienia requires-python z pyproject.toml adaptera. Dodano przycisk do przebudowy środowisk adapterów",
+        "uk": "Виправлено: віртуальне середовище створювалося з першим Python із PATH без урахування requires-python з pyproject.toml адаптера. Додано кнопку для перебудови середовищ адаптерів",
+        "zh-cn": "修复了虚拟环境使用 PATH 中第一个 Python 构建、忽略适配器 pyproject.toml 中 requires-python 的问题。新增用于重建适配器环境的按钮"
       },
       "0.1.0": {
         "en": "First working release: builds and rebuilds the virtual environment of every Python adapter with uv, reports each environment as states, removes the environment of an uninstalled adapter, and lets extra packages be requested through native.userPackages",
-        "de": "Erste funktionsfähige Version: baut die virtuelle Umgebung jedes Python-Adapters mit uv auf und erneuert sie, meldet jede Umgebung als States, entfernt die Umgebung eines deinstallierten Adapters, und erlaubt zusätzliche Pakete über native.userPackages"
-      },
-      "0.0.1": {
-        "en": "Initial skeleton",
-        "de": "Erstes Gerüst"
+        "de": "Erste funktionsfähige Version: baut die virtuelle Umgebung jedes Python-Adapters mit uv auf und erneuert sie, meldet jede Umgebung als States, entfernt die Umgebung eines deinstallierten Adapters, und erlaubt zusätzliche Pakete über native.userPackages",
+        "ru": "Первая рабочая версия: создаёт и пересоздаёт виртуальное окружение каждого Python-адаптера с помощью uv, отображает каждое окружение в виде состояний, удаляет окружение удалённого адаптера и позволяет запрашивать дополнительные пакеты через native.userPackages",
+        "pt": "Primeira versão funcional: cria e reconstrói o ambiente virtual de cada adaptador Python com o uv, informa cada ambiente como estados, remove o ambiente de um adaptador desinstalado e permite solicitar pacotes adicionais por meio de native.userPackages",
+        "nl": "Eerste werkende versie: bouwt en herbouwt de virtuele omgeving van elke Python-adapter met uv, meldt elke omgeving als states, verwijdert de omgeving van een gedeïnstalleerde adapter en laat extra pakketten aanvragen via native.userPackages",
+        "fr": "Première version fonctionnelle : crée et reconstruit l'environnement virtuel de chaque adaptateur Python avec uv, présente chaque environnement sous forme d'états, supprime l'environnement d'un adaptateur désinstallé et permet de demander des paquets supplémentaires via native.userPackages",
+        "it": "Prima versione funzionante: crea e ricostruisce l'ambiente virtuale di ogni adattatore Python con uv, riporta ogni ambiente come stati, rimuove l'ambiente di un adattatore disinstallato e consente di richiedere pacchetti aggiuntivi tramite native.userPackages",
+        "es": "Primera versión funcional: crea y reconstruye el entorno virtual de cada adaptador de Python con uv, informa de cada entorno como estados, elimina el entorno de un adaptador desinstalado y permite solicitar paquetes adicionales mediante native.userPackages",
+        "pl": "Pierwsza działająca wersja: buduje i przebudowuje środowisko wirtualne każdego adaptera Pythona za pomocą uv, raportuje każde środowisko jako stany, usuwa środowisko odinstalowanego adaptera i pozwala zamawiać dodatkowe pakiety przez native.userPackages",
+        "uk": "Перша робоча версія: створює та перебудовує віртуальне середовище кожного Python-адаптера за допомогою uv, показує кожне середовище як стани, видаляє середовище видаленого адаптера та дозволяє запитувати додаткові пакети через native.userPackages",
+        "zh-cn": "首个可用版本：使用 uv 构建和重建每个 Python 适配器的虚拟环境，以状态的形式报告每个环境，删除已卸载适配器的环境，并允许通过 native.userPackages 请求额外的软件包"
       }
     },
     "supportedMessages": {
