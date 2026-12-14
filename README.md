@@ -183,7 +183,7 @@ before.
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.1.3 (2026-12-14)
 * (@GermanBluefox) Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.
 * (@GermanBluefox) Windows: the virtual environment is created by the interpreter itself instead of uv's trampoline, so js-controller supervises the process the adapter really runs in -- CPU, memory and stopping it now refer to the right process
 * (@GermanBluefox) A new instance starts enabled: without a running py-controller no Python adapter starts, and Python adapters install it as a dependency
@@ -223,4 +223,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
