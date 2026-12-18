@@ -87,7 +87,13 @@ describe('building without uv\'s trampoline', () => {
         const venv = systemVenvCommand('/usr/bin/python3.13', target);
 
         assert.equal(venv.command, '/usr/bin/python3.13');
-        assert.deepEqual(venv.args, ['-m', 'venv', '--clear', '/data/py/pyexample/venv']);
+        assert.deepEqual(venv.args, ['-m', 'venv', '--clear', '--without-pip', '/data/py/pyexample/venv']);
         assert.equal(venv.options.cwd, '/opt/adapters/pyexample/python');
+    });
+
+    it('does not ask for pip, so ensurepip is not needed', () => {
+        // Debian and Raspberry Pi OS ship the venv module without ensurepip unless python3-venv is
+        // installed. uv installs the packages, so the environment has no use for pip anyway.
+        assert.ok(systemVenvCommand('/usr/bin/python3', target).args.includes('--without-pip'));
     });
 });

@@ -119,6 +119,10 @@ export function interpreterFindCommand(target: VenvTarget): { args: string[]; op
  *
  * `--clear` for the same reason `uv venv` gets it: a rebuild replaces the environment.
  *
+ * `--without-pip`, because packages are installed with uv and the environment never needs a pip of
+ * its own. It also skips `ensurepip`, which Debian, Ubuntu and Raspberry Pi OS only ship with the
+ * `python3-venv` package -- without it, `python -m venv` fails outright on a stock install.
+ *
  * @param interpreter the interpreter to build from, as {@link interpreterFindCommand} named it
  * @param target the environment to build and the sources it belongs to
  */
@@ -128,7 +132,7 @@ export function systemVenvCommand(
 ): { command: string; args: string[]; options: { cwd: string } } {
     return {
         command: interpreter,
-        args: ['-m', 'venv', '--clear', target.venvDir],
+        args: ['-m', 'venv', '--clear', '--without-pip', target.venvDir],
         options: { cwd: target.pythonDir },
     };
 }
