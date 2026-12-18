@@ -58,6 +58,38 @@ export function pruneDecision(facts: EnvironmentFacts): PruneDecision {
     return 'remove';
 }
 
+/** What an environment is built from, as far as deciding whether a build can turn out differently. */
+export interface BuildInputs {
+    /** `common.version` of the adapter */
+    version: string;
+    /** Whether the package is installed linked to its sources */
+    editable: boolean;
+    /** Hash over pyproject.toml; undefined when there is none to read */
+    dependencyHash?: string;
+    /** Extra packages the instances asked for */
+    userPackages: string[];
+}
+
+/**
+ * Condense what a build depends on into one comparable string.
+ *
+ * A build that failed fails the same way again as long as none of this changes -- uv answers an
+ * unsatisfiable set of requirements identically every time. Comparing against the signature of the
+ * failed attempt is what tells "try again" from "this is still the same impossible request".
+ *
+ * The packages are sorted here as well, so the order somebody typed them in is not a change.
+ *
+ * @param inputs what the environment is built from
+ */
+export function buildSignature(inputs: BuildInputs): string {
+    return JSON.stringify([
+        inputs.version,
+        inputs.editable,
+        inputs.dependencyHash ?? null,
+        [...inputs.userPackages].sort(),
+    ]);
+}
+
 /** Where an adapter's environment is built and what it is built from. */
 export interface VenvTarget {
     /** The venv directory to create, `<envRoot>/<adapter>/venv` */
