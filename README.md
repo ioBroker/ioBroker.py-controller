@@ -183,6 +183,9 @@ before.
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+* (@GermanBluefox) Environments are built without ensurepip, so python3-venv is no longer required on Debian; build errors include the command output (#46)
+
 ### 0.1.3 (2026-12-14)
 * (@GermanBluefox) Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.
 * (@GermanBluefox) Windows: the virtual environment is created by the interpreter itself instead of uv's trampoline, so js-controller supervises the process the adapter really runs in -- CPU, memory and stopping it now refer to the right process

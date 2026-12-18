@@ -37,6 +37,43 @@ import { downloadUv, managedUvPath } from './uv.js';
 
 const run = promisify(execFile);
 
+/** How much of a failed command's output goes into an error message. */
+const MAX_COMMAND_OUTPUT = 2000;
+
+/**
+ * The text of a failed `run` call: the message plus what the command printed.
+ *
+ * `execFile`'s message is only "Command failed: <command line>" and whatever was on stderr, and
+ * `python -m venv` explains itself on stdout -- so on its own the message says nothing about why.
+ *
+ * @param e what `run` threw
+ */
+function describeFailure(e: unknown): string {
+    if (!(e instanceof Error)) {
+        return String(e);
+    }
+
+    const { stdout, stderr } = e as Error & { stdout?: unknown; stderr?: unknown };
+    const parts = [e.message.trim()];
+
+    for (const output of [stdout, stderr]) {
+        const text = typeof output === 'string' ? output.trim() : '';
+
+        // execFile puts stderr into the message already; no need to say it twice.
+        if (text && !parts[0].includes(text)) {
+            parts.push(text.length > MAX_COMMAND_OUTPUT ? `${text.slice(0, MAX_COMMAND_OUTPUT)} ...` : text);
+        }
+    }
+
+    let text = parts.join('\n');
+
+    if (text.includes('ensurepip')) {
+        text += '\nOn Debian/Ubuntu/Raspberry Pi OS install python3-venv (apt install python3-venv).';
+    }
+
+    return text;
+}
+
 /**
  * Value of `common.platform` that identifies a Python adapter.
  *
@@ -377,6 +414,15 @@ class PyController extends utils.Adapter {
         await this.publishUvVersion();
         if (this.uvPath) {
             this.log.info(`Found uv: ${this.uvPath}`);
+
+            const venvSupport = await this.probeVenvSupport(this.uvPath);
+
+            if (venvSupport && !venvSupport.ok) {
+                this.log.warn(
+                    `${venvSupport.detail}. Environments are built with uv instead; to avoid that, install ` +
+                        'python3-venv (Debian/Ubuntu/Raspberry Pi OS: apt install python3-venv).',
+                );
+            }
         } else {
             this.log.warn(
                 'uv is unavailable, so environments cannot be built. Either allow this adapter to ' +
@@ -847,15 +893,29 @@ class PyController extends utils.Adapter {
                 );
             }
 
+            let built = false;
+
             if (interpreter) {
                 const venv = systemVenvCommand(interpreter, info);
 
-                await run(venv.command, venv.args, venv.options);
-            } else {
-                // Nothing to build from on this host yet. `uv venv` fetches an interpreter itself
-                // in that case, which is worth a trampoline: an environment that exists beats one
-                // that could not be created. Both halves of this matter, and the working directory
-                // is the one that is easy to leave out -- see venvCommand.
+                try {
+                    await run(venv.command, venv.args, venv.options);
+                    built = true;
+                } catch (e) {
+                    // An interpreter without a working venv module -- Debian without python3-venv,
+                    // for one -- is no reason to leave the adapter without an environment.
+                    this.log.warn(
+                        `${interpreter} -m venv failed for ${info.name}, building with uv instead: ${describeFailure(e)}`,
+                    );
+                }
+            }
+
+            if (!built) {
+                // Nothing to build from on this host yet, or the interpreter could not do it.
+                // `uv venv` fetches an interpreter itself if needed, which is worth a trampoline:
+                // an environment that exists beats one that could not be created. Both halves of
+                // this matter, and the working directory is the one that is easy to leave out --
+                // see venvCommand.
                 const venv = venvCommand(info);
 
                 await run(this.uvPath, venv.args, venv.options);
@@ -893,6 +953,10 @@ class PyController extends utils.Adapter {
             // environment as current.
             await this.writeStamp(info);
             this.log.info(`Environment for ${info.name} ${info.version} is ready`);
+        } catch (e) {
+            // Every caller reports the message, and without the command's output it only names
+            // the command that failed, not why.
+            throw new Error(describeFailure(e));
         } finally {
             await this.progress(null);
             // Also after a failed build. Leaving an instance disabled would be this adapter
@@ -1354,11 +1418,46 @@ class PyController extends utils.Adapter {
             mayDownloadUv: (this.config as { downloadUv?: boolean }).downloadUv !== false,
             adapters,
             latestSdkVersion,
+            venvSupport: uvPath ? await this.probeVenvSupport(uvPath) : null,
         });
 
         this.log[outcome.ok ? 'info' : 'warn'](`Prerequisite check: ${outcome.ok ? 'ok' : 'problems found'}`);
 
         return outcome;
+    }
+
+    /**
+     * Can the interpreter uv would pick build an environment with its own `venv` module?
+     *
+     * Read-only: it only imports the two modules `python -m venv` relies on. `ensurepip` is the one
+     * Debian, Ubuntu and Raspberry Pi OS leave out unless python3-venv is installed.
+     *
+     * @param uvPath the uv to ask for the interpreter
+     * @returns what was found, or null when uv names no interpreter -- then `uv venv` fetches one
+     */
+    private async probeVenvSupport(uvPath: string): Promise<{ ok: boolean; detail: string } | null> {
+        let interpreter = '';
+
+        try {
+            interpreter = (await run(uvPath, ['python', 'find'])).stdout.trim();
+        } catch {
+            // no interpreter on this host yet
+        }
+
+        if (!interpreter) {
+            return null;
+        }
+
+        try {
+            await run(interpreter, ['-c', 'import venv, ensurepip']);
+            return { ok: true, detail: `${interpreter} can build environments` };
+        } catch (e) {
+            // The last line of the traceback, e.g. "ModuleNotFoundError: No module named 'ensurepip'"
+            const stderr = (e as { stderr?: unknown }).stderr;
+            const cause = (typeof stderr === 'string' && stderr.trim().split('\n').pop()) || (e as Error).message;
+
+            return { ok: false, detail: `${interpreter} cannot run -m venv (${cause.trim()})` };
+        }
     }
 
     /**
