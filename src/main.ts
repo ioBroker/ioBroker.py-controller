@@ -31,7 +31,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { runCheck, type CheckOutcome, type Finding } from './check.js';
-import { interpreterFindCommand, pruneDecision, systemVenvCommand, venvCommand } from './environments.js';
+import {
+    buildSignature,
+    interpreterFindCommand,
+    pruneDecision,
+    systemVenvCommand,
+    venvCommand,
+} from './environments.js';
 import { readPackages } from './packages.js';
 import { downloadUv, managedUvPath } from './uv.js';
 
@@ -231,6 +237,18 @@ interface PythonAdapterInfo {
     stamp: EnvironmentStamp | null;
     /** Install the package linked to its sources rather than copied */
     editable: boolean;
+    /** Hash over pyproject.toml as it is now; undefined when there is none to read */
+    dependencyHash?: string;
+}
+
+/** A build that failed, and what it was attempted with. */
+interface FailedBuild {
+    /** {@link buildSignature} of the attempt */
+    signature: string;
+    /** When it failed, ISO 8601 */
+    at: string;
+    /** The gist of what went wrong, short enough for a state */
+    error: string;
 }
 
 /**
@@ -336,6 +354,27 @@ function environmentState(adapter: PythonAdapterInfo): string {
 }
 
 /**
+ * The part of a failed build's error worth showing in a state.
+ *
+ * The message of a failed command starts with the whole command line, which says what was run but
+ * not why it failed. uv puts the reason on stderr, so the first lines of that are preferred.
+ *
+ * @param e what the build threw
+ */
+function shortError(e: unknown): string {
+    const stderr = (e as { stderr?: unknown })?.stderr;
+    const source = typeof stderr === 'string' && stderr.trim() ? stderr : e instanceof Error ? e.message : String(e);
+    const text = source
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' ');
+
+    return text.length > 300 ? `${text.slice(0, 297)}...` : text;
+}
+
+/**
  * Whether a path exists, as a question rather than as an exception.
  *
  * @param target the path to look for
@@ -358,6 +397,14 @@ class PyController extends utils.Adapter {
     private reconcileTimer: ioBroker.Timeout | undefined = undefined;
     /** Guards against a second pass starting while one is still running */
     private reconciling = false;
+    /**
+     * Builds that failed, by adapter name, until their inputs change.
+     *
+     * Retrying a failed build with the same inputs fails the same way, and each attempt stops the
+     * adapter's instances and empties its venv -- whose re-enabling then triggers the next attempt.
+     * Only in memory: a restart of this adapter is a deliberate retry, like the rebuild buttons.
+     */
+    private failedBuilds = new Map<string, FailedBuild>();
 
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({ ...options, name: 'py-controller' });
@@ -583,6 +630,7 @@ class PyController extends utils.Adapter {
             editable,
             sdkVersion: exists ? await readSdkVersion(venvDir) : null,
             userPackages,
+            dependencyHash,
         };
     }
 
@@ -892,7 +940,15 @@ class PyController extends utils.Adapter {
             // Only after the install succeeded -- a stamp written earlier would mark a half-built
             // environment as current.
             await this.writeStamp(info);
+            this.failedBuilds.delete(info.name);
             this.log.info(`Environment for ${info.name} ${info.version} is ready`);
+        } catch (e) {
+            this.failedBuilds.set(info.name, {
+                signature: buildSignature(info),
+                at: new Date().toISOString(),
+                error: shortError(e),
+            });
+            throw e;
         } finally {
             await this.progress(null);
             // Also after a failed build. Leaving an instance disabled would be this adapter
@@ -1006,8 +1062,15 @@ class PyController extends utils.Adapter {
                 });
             }
 
+            const failed = adapter.ready ? undefined : this.blockedBuild(adapter);
+
             await this.setState(`${base}.ready`, { val: adapter.ready, ack: true });
-            await this.setState(`${base}.status`, { val: environmentState(adapter), ack: true });
+            await this.setState(`${base}.status`, {
+                val: failed
+                    ? `build failed for these settings: ${failed.error}; change the settings or rebuild manually`
+                    : environmentState(adapter),
+                ack: true,
+            });
             await this.setState(`${base}.version`, { val: adapter.version, ack: true });
             // Empty rather than null for the three that may be unknown: a string state that is
             // sometimes null reads in admin as an error, and "not built yet" is not one.
@@ -1133,6 +1196,18 @@ class PyController extends utils.Adapter {
                 continue;
             }
 
+            // The same inputs fail the same way. Retrying would stop the instances and empty the
+            // venv for nothing, and starting the instances again is an object change that brings
+            // the next pass right back here. The error was logged when it happened.
+            const failed = this.blockedBuild(adapter);
+
+            if (failed) {
+                this.log.debug(
+                    `Environment for ${adapter.name} is ${why}, not rebuilding: the build failed at ${failed.at} with the same settings`,
+                );
+                continue;
+            }
+
             try {
                 this.log.info(`Environment for ${adapter.name} is ${why} -- rebuilding`);
                 await this.buildEnvironment(adapter);
@@ -1140,6 +1215,20 @@ class PyController extends utils.Adapter {
                 this.log.error(`Could not build the environment for ${adapter.name}: ${(e as Error).message}`);
             }
         }
+    }
+
+    /**
+     * The failed build that still applies to this adapter, if there is one.
+     *
+     * Applies only while the adapter's version, editable flag, pyproject.toml and user packages
+     * are what they were when the build failed. Any change there is a new request and is built.
+     *
+     * @param adapter the adapter as it is now
+     */
+    private blockedBuild(adapter: PythonAdapterInfo): FailedBuild | undefined {
+        const failed = this.failedBuilds.get(adapter.name);
+
+        return failed?.signature === buildSignature(adapter) ? failed : undefined;
     }
 
     /**
@@ -1240,6 +1329,9 @@ class PyController extends utils.Adapter {
                     return;
                 }
 
+                // Asked for by hand, so it is a deliberate retry even with unchanged settings.
+                this.failedBuilds.delete(name);
+
                 try {
                     await this.buildEnvironment(adapter);
                     this.reply(obj, { ok: true });
@@ -1298,6 +1390,8 @@ class PyController extends utils.Adapter {
         const findings: Finding[] = [];
 
         for (const adapter of adapters) {
+            this.failedBuilds.delete(adapter.name);
+
             try {
                 await this.buildEnvironment(adapter);
                 // Re-read rather than trust the pre-build value: the whole point is which SDK the

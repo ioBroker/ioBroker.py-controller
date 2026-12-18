@@ -60,6 +60,23 @@ reproducible. The setting overrides the detection in either direction.
 Switching a working copy in or out rebuilds the environment, because a copied install would keep
 serving the old sources and an editable one would point at a directory that is gone.
 
+## Extra packages (`userPackages`)
+
+A Python adapter's instance can ask for extra packages in `native.userPackages`, for example
+`["requests", "humanize==4.9.0"]`. They are installed into that adapter's environment on top of what
+the adapter itself requires.
+
+All instances of an adapter share **one** environment. The packages of all instances are therefore
+installed together, in one resolution: a pin in one instance (say `humanize==4.9.0` in `python.1`)
+also applies to every other instance of that adapter, and can conflict with what another one asks
+for (`humanize>=4.10` in `python.0`). If the requirements cannot be met together, the environment
+cannot be built and none of the instances can start from it.
+
+A build that failed is not retried automatically while its inputs stay the same; it would only fail
+the same way again. `adapters.<name>.status` says that it failed and why. It is retried as soon as
+the adapter version, its dependencies or the `userPackages` change, when the environment is rebuilt
+by hand, or when py-controller restarts.
+
 ## The contract with js-controller
 
 Exactly one direction, so the two never become entangled:
@@ -82,7 +99,7 @@ Without opening this adapter's configuration page:
 | `info.uvVersion`                         | which uv is in use, or empty when there is none                   |
 | `info.installing` / `info.installStatus` | an environment is being built, and what for                       |
 | `adapters.<name>.ready`                  | that adapter's environment is present and current                 |
-| `adapters.<name>.status`                 | `ready`, `missing`, `unstamped`, or `stale (built for <version>)` |
+| `adapters.<name>.status`                 | `ready`, `missing`, `unstamped`, `stale (built for <version>)`, or why the last build failed |
 | `adapters.<name>.version`                | the installed adapter version                                     |
 | `adapters.<name>.sdkVersion`             | the `iobroker` SDK inside the environment                         |
 | `adapters.<name>.pythonVersion`          | the Python the environment was built with                         |
@@ -183,6 +200,10 @@ before.
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+* (@GermanBluefox) A failed environment build is no longer retried in a loop; it is retried when the adapter version, its dependencies or the userPackages change, or on manual rebuild (#45)
+* (@GermanBluefox) Documented that userPackages apply to all instances of an adapter (#45)
+
 ### 0.1.3 (2026-12-14)
 * (@GermanBluefox) Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.
 * (@GermanBluefox) Windows: the virtual environment is created by the interpreter itself instead of uv's trampoline, so js-controller supervises the process the adapter really runs in -- CPU, memory and stopping it now refer to the right process

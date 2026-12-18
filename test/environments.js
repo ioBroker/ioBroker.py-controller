@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 
 import {
+    buildSignature,
     interpreterFindCommand,
     pruneDecision,
     systemVenvCommand,
@@ -49,6 +50,35 @@ describe('pruning environments', () => {
         // gone is the reason to delete; this is the check that the directory is what that reason
         // applies to.
         assert.equal(pruneDecision({ installed: false, stamped: false, venv: false }), 'foreign');
+    });
+});
+
+describe('buildSignature', () => {
+    const inputs = {
+        version: '1.2.3',
+        editable: false,
+        dependencyHash: 'abcdef0123456789',
+        userPackages: ['humanize==4.9.0', 'requests'],
+    };
+
+    it('is the same for the same inputs', () => {
+        assert.equal(buildSignature(inputs), buildSignature({ ...inputs, userPackages: [...inputs.userPackages] }));
+    });
+
+    it('does not depend on the order of the packages', () => {
+        // A failed build must stay blocked when somebody merely reorders the list: uv would fail
+        // the same way.
+        assert.equal(buildSignature(inputs), buildSignature({ ...inputs, userPackages: ['requests', 'humanize==4.9.0'] }));
+    });
+
+    it('changes with the version, the dependencies or a package', () => {
+        const base = buildSignature(inputs);
+
+        assert.notEqual(buildSignature({ ...inputs, version: '1.2.4' }), base);
+        assert.notEqual(buildSignature({ ...inputs, dependencyHash: '0000000000000000' }), base);
+        assert.notEqual(buildSignature({ ...inputs, editable: true }), base);
+        assert.notEqual(buildSignature({ ...inputs, userPackages: ['humanize>=4.10', 'requests'] }), base);
+        assert.notEqual(buildSignature({ ...inputs, userPackages: ['requests'] }), base);
     });
 });
 
