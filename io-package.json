@@ -1,7 +1,7 @@
 {
   "common": {
     "name": "py-controller",
-    "version": "0.1.3",
+    "version": "0.1.4",
     "titleLang": {
       "en": "Python Controller",
       "de": "Python Controller",
@@ -60,6 +60,19 @@
       }
     ],
     "news": {
+      "0.1.4": {
+        "en": "Environments are built without ensurepip, so python3-venv is no longer required on Debian; build errors include the command output (#46)",
+        "de": "Umgebungen werden ohne ensurepip gebaut, daher ist python3-venv auf Debian nicht mehr nötig; zu Build gehört die Befehlsausgabe (#46)",
+        "ru": "Среды создаются без ensurepip, поэтому python3-venv больше не требуется в Debian; ошибки сборки включают вывод команды (#46)",
+        "pt": "Ambientes são criados sem ensurepip, então python3-venv não é mais necessário no Debian; erros incluem a saída do comando (#46)",
+        "nl": "Omgevingen worden gebouwd zonder ensurepip, dus python3-venv is niet langer vereist op Debian; bouwfouten omvatten de uitvoer van de opdracht (#46)",
+        "fr": "Les environnements sont créés sans ensurepip, donc python3-venv n'est plus requis sur Debian ; les erreurs incluent la sortie de commande (#46)",
+        "it": "Gli ambienti sono creati senza ensurepip, python3-venv non è più richiesto su Debian; tra gli errori c'è il comando (#46)",
+        "es": "Los entornos se crean sin ensurepip, por lo que ya no se necesita python3-venv en Debian; los errores de creación incluyen el comando output (#46)",
+        "pl": "Środowiska są budowane bez ensurepip, więc python3-venv nie jest już wymagany na Debianie; błędy kompilacji obejmują wyjście polecenia (#46)",
+        "uk": "Середовища створюються без ensurepip, тому python3-venv більше не потрібен для Debian; помилки збірки включають вихід команди (#46)",
+        "zh-cn": "环境是在没有 ensurepip 的情况下构建的，因此 Debian 上不再需要 python3-venv；编译错误包括命令输出 (#46)"
+      },
       "0.1.3": {
         "en": "Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.\nWindows: the virtual environment is created by the interpreter itself instead of uv's trampoline, so js-controller supervises the process the adapter really runs in -- CPU, memory and stopping it now refer to the right process\nA new instance starts enabled: without a running py-controller no Python adapter starts, and Python adapters install it as a dependency\nThe pending-rebuild timer and the polling delay use the adapter's own timers, so nothing is left running after the instance stops\nThe settings lay out properly on every screen size and are translated into all languages; \"uv\" is no longer translated as \"UV radiation\"\nUpdated the dependencies; the integration tests run with js-controller 8 again",
         "de": "Benötigt JS-Controller 8.0.0, die erste Version mit Python-Adaptern. Admin 7.6.20 ist auch gemeldet.\nWindows: Die virtuelle Umgebung erstellt der Interpreter selbst, nicht das Trampolin von UV, also überwacht js-controller den Prozess, in dem der Adapter läuft — CPU, Speicher und beim Stoppen den richtigen Prozess\nEine neue Instanz wird aktiviert: ohne laufenden Py-Controller startet kein Python-Adapter und installiert ihn als Abhängigkeit\nPending-Rebuild und Polling Delay verwenden Adapter-Timer, sodass nach dem Stoppen der Instanz nichts mehr läuft\nDie Einstellungen sind auf jeder Bildschirmgröße korrekt und in alle Sprachen übersetzt; „UV“ heißt nicht mehr „UV-Strahlung“\nAbhängigkeiten aktualisiert; Integrationstests laufen wieder mit JS-Controller 8",
