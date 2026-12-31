@@ -31,6 +31,8 @@ export interface Finding {
 /** The parts of an adapter description the check needs; the caller's type is richer. */
 export interface CheckedAdapter {
     name: string;
+    /** Whether its package is there, not only an instance object */
+    installed: boolean;
     version: string;
     envDir: string;
     interpreter: string;
@@ -239,6 +241,15 @@ function checkAdapters(adapters: CheckedAdapter[], latestSdk?: string | null): F
     }
 
     return adapters.map((adapter) => {
+        if (!adapter.installed) {
+            return {
+                subject: 'Adapter',
+                severity: 'warning' as Severity,
+                detail: `${adapter.name}: has an instance, but is not installed on this host`,
+                hint: 'Nothing to do when the instance runs on another host. Otherwise install the adapter again; its environment is built afterwards.',
+            };
+        }
+
         const where = `${adapter.name} ${adapter.version}`;
         // Which SDK an environment actually holds is the first thing worth knowing when an adapter
         // crashes on startup against a method that does not exist -- and it cannot be read off the
@@ -337,7 +348,7 @@ export async function runCheck(input: CheckInput): Promise<CheckOutcome> {
     // Only worth asking when something still has to be fetched -- an installation whose
     // environments are all built needs no network, and probing anyway would report a false problem
     // on a deliberately offline box.
-    const needsNetwork = !input.uvPath || input.adapters.some((a) => !a.ready);
+    const needsNetwork = !input.uvPath || input.adapters.some((a) => a.installed && !a.ready);
 
     if (needsNetwork) {
         const [uvHost, pypi] = await Promise.all([reachable(UV_RELEASES), reachable(PYPI)]);

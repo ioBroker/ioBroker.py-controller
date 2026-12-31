@@ -31,16 +31,18 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { runCheck, type CheckOutcome, type Finding } from './check.js';
-import { runLimited } from './command.js';
+import { runLimited, shortError } from './command.js';
 import {
     ADAPTERS_FOLDER,
     adapterObjectId,
+    buildSignature,
     hasCustomSettings,
     interpreterFindCommand,
     pruneDecision,
     systemVenvCommand,
     venvCommand,
 } from './environments.js';
+import { FailedBuilds, type FailedBuild } from './failures.js';
 import { InstanceSwitch } from './instances.js';
 import { readPackages } from './packages.js';
 import { Queue } from './queue.js';
@@ -251,9 +253,16 @@ async function readSdkVersion(venvDir: string): Promise<string | null> {
 interface PythonAdapterInfo {
     /** Adapter name without the "ioBroker." prefix */
     name: string;
-    /** Version of the installed adapter */
+    /**
+     * The npm package is there, not only an instance object.
+     *
+     * An instance without it belongs to another host, or to a restored backup whose adapters are
+     * still to be installed. There is nothing to build an environment from then.
+     */
+    installed: boolean;
+    /** Version of the installed adapter; empty when the package is not there */
     version: string;
-    /** Directory of the installed npm package */
+    /** Directory of the npm package; empty when it is not there */
     dir: string;
     /** Directory holding pyproject.toml */
     pythonDir: string;
@@ -280,6 +289,8 @@ interface PythonAdapterInfo {
     stamp: EnvironmentStamp | null;
     /** Install the package linked to its sources rather than copied */
     editable: boolean;
+    /** Hash over pyproject.toml as it is now; undefined when there is none to read */
+    dependencyHash?: string;
 }
 
 /**
@@ -372,9 +383,12 @@ const ADAPTER_STATE_OBJECTS: Record<string, ioBroker.StateCommon> = {
  * should not have to work out that "missing" and "not built" are the same thing.
  *
  * @param adapter the adapter whose environment is being described
- * @returns `ready`, `missing`, `unstamped`, or `stale (built for <version>)`
+ * @returns `ready`, `missing`, `unstamped`, `stale (built for <version>)`, or `not installed`
  */
 function environmentState(adapter: PythonAdapterInfo): string {
+    if (!adapter.installed) {
+        return 'not installed';
+    }
     if (adapter.ready) {
         return 'ready';
     }
@@ -407,6 +421,8 @@ class PyController extends utils.Adapter {
     private reconcileTimer: ioBroker.Timeout | undefined = undefined;
     /** Guards against a second pass starting while one is still running */
     private reconciling = false;
+    /** The builds that failed, and when each may be tried again */
+    private readonly failedBuilds = new FailedBuilds();
     /** Aborted when this adapter is being stopped; ends a build that is still running */
     private readonly unloading = new AbortController();
     /** Every build goes through here, whoever asked for it, so that there is only one at a time */
@@ -454,10 +470,14 @@ class PyController extends utils.Adapter {
         let adapters = await this.discoverPythonAdapters();
         this.log.info(`Found ${adapters.length} Python adapter(s)`);
         for (const adapter of adapters) {
-            this.log.info(`  ${adapter.name} ${adapter.version}: venv ${environmentState(adapter)}`);
+            this.log.info(
+                adapter.installed
+                    ? `  ${adapter.name} ${adapter.version}: venv ${environmentState(adapter)}`
+                    : `  ${adapter.name}: not installed on this host, so there is no environment to build`,
+            );
         }
 
-        if ((this.config as { autoBuildEnvironments?: boolean }).autoBuildEnvironments !== false) {
+        if (this.buildsAutomatically) {
             await this.reconcileEnvironments(adapters);
 
             if (this.unloading.signal.aborted) {
@@ -545,7 +565,7 @@ class PyController extends utils.Adapter {
 
             // Everything already current is the normal case here, and saying so on every object
             // change would drown the log.
-            if (adapters.some((adapter) => !adapter.ready)) {
+            if (adapters.some((adapter) => adapter.installed && !adapter.ready)) {
                 await this.reconcileEnvironments(adapters);
 
                 if (this.unloading.signal.aborted) {
@@ -595,19 +615,33 @@ class PyController extends utils.Adapter {
         return found;
     }
 
+    /**
+     * Where an adapter's package is installed on this host.
+     *
+     * @param name name of the adapter without the `iobroker.` prefix
+     * @returns its directory, or null when the package is not there
+     */
+    private async findAdapterDir(name: string): Promise<string | null> {
+        const dir = utils.commonTools.getAdapterDir(name);
+
+        return dir && (await exists(path.join(dir, 'io-package.json'))) ? dir : null;
+    }
+
     private async describeAdapter(name: string): Promise<PythonAdapterInfo> {
         // js-controller already knows where an adapter is installed and copes
         // with the layout differences between installation types. Guessing the
         // path here would only reproduce that logic badly.
-        const dir = utils.commonTools.getAdapterDir(name) ?? '';
+        const dir = (await this.findAdapterDir(name)) ?? '';
         const pythonDir = path.join(dir, 'python');
         const envDir = path.join(this.envRoot, name);
         const venvDir = path.join(envDir, 'venv');
         const interpreter = path.join(venvDir, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 
-        const version = await this.readAdapterVersion(dir);
+        // Not without a directory: relative to nothing means relative to where this process runs, and
+        // the io-package.json there is this adapter's own.
+        const version = dir ? await this.readAdapterVersion(dir) : '';
         const stamp = await this.readStamp(envDir);
-        const dependencyHash = await this.hashDependencies(pythonDir);
+        const dependencyHash = dir ? await this.hashDependencies(pythonDir) : undefined;
         const editable = await this.wantsEditable(dir);
         const userPackages = await this.readUserPackages(name);
 
@@ -646,18 +680,20 @@ class PyController extends utils.Adapter {
 
         return {
             name,
+            installed: !!dir,
             version,
             dir,
             pythonDir,
             envDir,
             venvDir,
             interpreter,
-            ready: exists && !stale,
+            ready: !!dir && exists && !stale,
             stale,
             stamp,
             editable,
             sdkVersion: exists ? await readSdkVersion(venvDir) : null,
             userPackages,
+            dependencyHash,
         };
     }
 
@@ -878,6 +914,8 @@ class PyController extends utils.Adapter {
     /**
      * Build an adapter's environment, whether or not it looks current.
      *
+     * Asked for by hand, so it is a deliberate retry as well when the same build failed before.
+     *
      * @param name name of the adapter without the `iobroker.` prefix
      */
     private async buildEnvironment(name: string): Promise<void> {
@@ -902,6 +940,9 @@ class PyController extends utils.Adapter {
 
         if (!uvPath) {
             throw new Error('uv is missing -- cannot build the environment');
+        }
+        if (!info.installed) {
+            throw new Error(`"${info.name}" is not installed on this host -- there is nothing to build`);
         }
         signal.throwIfAborted();
 
@@ -998,8 +1039,11 @@ class PyController extends utils.Adapter {
             // Only after the install succeeded -- a stamp written earlier would mark a half-built
             // environment as current.
             await this.writeStamp(info);
+            this.failedBuilds.delete(info.name);
             this.log.info(`Environment for ${info.name} ${info.version} is ready`);
         } catch (e) {
+            // The original error, the one thrown below has no stderr.
+            this.rememberFailure(info, shortError(e));
             // Every caller reports the message, and without the command's output it only names
             // the command that failed, not why.
             throw new Error(describeFailure(e));
@@ -1142,8 +1186,19 @@ class PyController extends utils.Adapter {
                 });
             }
 
+            const failed = adapter.ready ? undefined : this.failedBuildOf(adapter);
+
             await this.setState(`${base}.ready`, { val: adapter.ready, ack: true });
-            await this.setState(`${base}.status`, { val: environmentState(adapter), ack: true });
+            await this.setState(`${base}.status`, {
+                val: failed
+                    ? `build failed for these settings: ${failed.error}; ${
+                          this.buildsAutomatically
+                              ? `next attempt at ${new Date(failed.retryAt).toLocaleString()} or when the settings change`
+                              : 'change the settings or rebuild manually'
+                      }`
+                    : environmentState(adapter),
+                ack: true,
+            });
             await this.setState(`${base}.version`, { val: adapter.version, ack: true });
             // Empty rather than null for the three that may be unknown: a string state that is
             // sometimes null reads in admin as an error, and "not built yet" is not one.
@@ -1183,14 +1238,13 @@ class PyController extends utils.Adapter {
                 continue;
             }
 
-            const dir = utils.commonTools.getAdapterDir(entry.name);
             const envDir = path.join(this.envRoot, entry.name);
 
             const decision = pruneDecision({
                 // The adapter's directory, not an instance object: an adapter that has been added
                 // but not yet configured has no instance, and its freshly built environment has to
                 // survive that window.
-                installed: !!dir && (await exists(path.join(dir, 'io-package.json'))),
+                installed: (await this.findAdapterDir(entry.name)) !== null,
                 stamped: await exists(path.join(envDir, STAMP_FILE)),
                 venv: await exists(path.join(envDir, 'venv')),
             });
@@ -1285,8 +1339,10 @@ class PyController extends utils.Adapter {
      * @param adapters the adapters found on this host
      */
     private async reconcileEnvironments(adapters: PythonAdapterInfo[]): Promise<void> {
-        for (const { name, ready } of adapters) {
-            if (ready) {
+        for (const { name, installed, ready } of adapters) {
+            // Without the package a build can only fail, and it would stop the instances for that --
+            // on another host even, where they may be running perfectly well.
+            if (ready || !installed) {
                 continue;
             }
 
@@ -1302,8 +1358,46 @@ class PyController extends utils.Adapter {
         }
     }
 
+    /** Whether environments are built without somebody asking for it. */
+    private get buildsAutomatically(): boolean {
+        return (this.config as { autoBuildEnvironments?: boolean }).autoBuildEnvironments !== false;
+    }
+
     /**
-     * Build an adapter's environment unless it is current.
+     * Remember that a build failed, and see to it that it is tried again later.
+     *
+     * @param info the adapter whose environment could not be built
+     * @param error the gist of what went wrong
+     */
+    private rememberFailure(info: PythonAdapterInfo, error: string): void {
+        // Not a failure of the build: this adapter is being stopped, and its next start repeats it.
+        if (this.unloading.signal.aborted) {
+            return;
+        }
+
+        const delay = this.failedBuilds.add(info.name, buildSignature(info), error, Date.now());
+
+        if (this.buildsAutomatically) {
+            this.log.info(`Trying to build ${info.name} again in ${delay / 60_000} minutes`);
+            // Only a pass like any other: it finds out by itself whether there is still something to do.
+            this.setTimeout(() => this.scheduleReconcile(), delay);
+        }
+    }
+
+    /**
+     * The failed build because of which this adapter's environment is not built now, if there is one.
+     *
+     * Applies only while the adapter's version, editable flag, pyproject.toml and user packages
+     * are what they were when the build failed. Any change there is a new request and is built.
+     *
+     * @param adapter the adapter as it is now
+     */
+    private failedBuildOf(adapter: PythonAdapterInfo): FailedBuild | undefined {
+        return this.failedBuilds.get(adapter.name, buildSignature(adapter));
+    }
+
+    /**
+     * Build an adapter's environment unless it is current or has just failed to build like this.
      *
      * Looked at again although the caller already did: an environment that is being rebuilt by hand
      * looks unfinished, and by the time that rebuild is over and it is this one's turn, there is
@@ -1316,7 +1410,7 @@ class PyController extends utils.Adapter {
     private async buildIfNeeded(name: string): Promise<void> {
         const adapter = await this.describeAdapter(name);
 
-        if (adapter.ready) {
+        if (adapter.ready || !adapter.installed) {
             return;
         }
 
@@ -1328,6 +1422,16 @@ class PyController extends utils.Adapter {
 
         if (!this.uvPath) {
             this.log.warn(`Environment for ${name} is ${why}, but uv is unavailable`);
+            return;
+        }
+
+        // Trying again right away would stop the instances and empty the venv for nothing, and starting
+        // the instances again is an object change that brings the next pass right back here. The error
+        // was logged when it happened.
+        const failed = this.failedBuildOf(adapter);
+
+        if (failed && !(this.buildsAutomatically && Date.now() >= failed.retryAt)) {
+            this.log.debug(`Environment for ${name} is ${why}, not rebuilding: the build has just failed`);
             return;
         }
 
@@ -1410,7 +1514,7 @@ class PyController extends utils.Adapter {
      * @returns one finding per adapter, naming what its environment ended up with
      */
     private async rebuildAll(): Promise<Finding[]> {
-        const adapters = await this.discoverPythonAdapters();
+        const adapters = (await this.discoverPythonAdapters()).filter((adapter) => adapter.installed);
 
         if (!adapters.length) {
             return [
