@@ -1,0 +1,7 @@
+{
+    "common": {
+        "name": "slowdemo",
+        "version": "1.0.0",
+        "platform": "Python"
+    }
+}

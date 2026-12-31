@@ -191,6 +191,8 @@ before.
 * (@GermanBluefox) An instance that was stopped to rebuild its environment is started again even if py-controller was stopped or crashed during the rebuild
 * (@GermanBluefox) Stopping py-controller ends a build that is running
 * (@GermanBluefox) Downloading uv and building an environment are limited in time, so one that hangs no longer blocks everything after it
+* (@GermanBluefox) Environments are built one after the other: rebuilding one by hand no longer starts a second, automatic build of the same environment
+* (@GermanBluefox) No more warning about the directory with the downloaded uv
 * (@GermanBluefox) The states of an uninstalled adapter are kept if they have custom settings, e.g. for a history adapter
 * (@GermanBluefox) The object `adapters` is created, `info.connection` has a translated name, and `adapters.<name>.ready` has the role `indicator`; existing installations are corrected as well
 

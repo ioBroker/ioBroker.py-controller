@@ -43,7 +43,8 @@ import {
 } from './environments.js';
 import { InstanceSwitch } from './instances.js';
 import { readPackages } from './packages.js';
-import { downloadUv, managedUvPath } from './uv.js';
+import { Queue } from './queue.js';
+import { downloadUv, managedUvPath, UV_DIR } from './uv.js';
 
 const run = promisify(execFile);
 
@@ -408,8 +409,8 @@ class PyController extends utils.Adapter {
     private reconciling = false;
     /** Aborted when this adapter is being stopped; ends a build that is still running */
     private readonly unloading = new AbortController();
-    /** The builds that are running, so that stopping this adapter can wait for them to end */
-    private readonly builds = new Set<Promise<void>>();
+    /** Every build goes through here, whoever asked for it, so that there is only one at a time */
+    private readonly builds = new Queue();
     /** Stops and starts the instances whose environment is replaced */
     private readonly instances = new InstanceSwitch(this, this.unloading.signal);
 
@@ -875,27 +876,23 @@ class PyController extends utils.Adapter {
     }
 
     /**
+     * Build an adapter's environment, whether or not it looks current.
+     *
+     * @param name name of the adapter without the `iobroker.` prefix
+     */
+    private async buildEnvironment(name: string): Promise<void> {
+        // Described when it is this build's turn: the one before it may have been for this adapter.
+        await this.builds.run(async () => this.replaceEnvironment(await this.describeAdapter(name)));
+    }
+
+    /**
      * Creates an adapter's venv and installs its dependencies.
      *
      * One venv per adapter, not per instance: the isolation is meant to guard
      * against version conflicts between adapters, not between instances of the
      * same adapter.
      *
-     * @param info the adapter whose environment to build
-     */
-    private async buildEnvironment(info: PythonAdapterInfo): Promise<void> {
-        const build = this.replaceEnvironment(info);
-
-        this.builds.add(build);
-        try {
-            await build;
-        } finally {
-            this.builds.delete(build);
-        }
-    }
-
-    /**
-     * The work behind {@link buildEnvironment}, which only keeps track of what is running.
+     * Only to be called from within {@link builds}.
      *
      * @param info the adapter whose environment to build
      */
@@ -1181,7 +1178,8 @@ class PyController extends utils.Adapter {
         }
 
         for (const entry of entries) {
-            if (!entry.isDirectory()) {
+            // The uv this adapter downloaded lies here as well and belongs to no adapter.
+            if (!entry.isDirectory() || entry.name === UV_DIR) {
                 continue;
             }
 
@@ -1287,35 +1285,54 @@ class PyController extends utils.Adapter {
      * @param adapters the adapters found on this host
      */
     private async reconcileEnvironments(adapters: PythonAdapterInfo[]): Promise<void> {
-        for (const adapter of adapters) {
-            if (adapter.ready) {
-                continue;
-            }
-
-            const why = !adapter.stale
-                ? 'missing'
-                : adapter.stamp === null
-                  ? 'unstamped'
-                  : `built for ${adapter.stamp.adapterVersion}, installed is ${adapter.version}`;
-
-            if (!this.uvPath) {
-                this.log.warn(`Environment for ${adapter.name} is ${why}, but uv is unavailable`);
+        for (const { name, ready } of adapters) {
+            if (ready) {
                 continue;
             }
 
             try {
-                this.log.info(`Environment for ${adapter.name} is ${why} -- rebuilding`);
-                await this.buildEnvironment(adapter);
+                await this.builds.run(() => this.buildIfNeeded(name));
             } catch (e) {
                 if (this.unloading.signal.aborted) {
-                    this.log.info(
-                        `Building ${adapter.name} was interrupted, the next start of this adapter repeats it`,
-                    );
+                    this.log.info(`Building ${name} was interrupted, the next start of this adapter repeats it`);
                     return;
                 }
-                this.log.error(`Could not build the environment for ${adapter.name}: ${(e as Error).message}`);
+                this.log.error(`Could not build the environment for ${name}: ${(e as Error).message}`);
             }
         }
+    }
+
+    /**
+     * Build an adapter's environment unless it is current.
+     *
+     * Looked at again although the caller already did: an environment that is being rebuilt by hand
+     * looks unfinished, and by the time that rebuild is over and it is this one's turn, there is
+     * usually nothing left to do.
+     *
+     * Only to be called from within {@link builds}.
+     *
+     * @param name name of the adapter without the `iobroker.` prefix
+     */
+    private async buildIfNeeded(name: string): Promise<void> {
+        const adapter = await this.describeAdapter(name);
+
+        if (adapter.ready) {
+            return;
+        }
+
+        const why = !adapter.stale
+            ? 'missing'
+            : adapter.stamp === null
+              ? 'unstamped'
+              : `built for ${adapter.stamp.adapterVersion}, installed is ${adapter.version}`;
+
+        if (!this.uvPath) {
+            this.log.warn(`Environment for ${name} is ${why}, but uv is unavailable`);
+            return;
+        }
+
+        this.log.info(`Environment for ${name} is ${why} -- rebuilding`);
+        await this.replaceEnvironment(adapter);
     }
 
     private async onMessage(obj: ioBroker.Message): Promise<void> {
@@ -1349,7 +1366,7 @@ class PyController extends utils.Adapter {
                 }
 
                 try {
-                    await this.buildEnvironment(adapter);
+                    await this.buildEnvironment(adapter.name);
                     this.reply(obj, { ok: true });
                 } catch (e) {
                     this.log.error(`Rebuilding the environment for ${name} failed: ${(e as Error).message}`);
@@ -1409,7 +1426,7 @@ class PyController extends utils.Adapter {
 
         for (const adapter of adapters) {
             try {
-                await this.buildEnvironment(adapter);
+                await this.buildEnvironment(adapter.name);
                 // Re-read rather than trust the pre-build value: the whole point is which SDK the
                 // environment ended up with, and that is only known afterwards.
                 const sdk = await readSdkVersion(adapter.venvDir);
@@ -1545,7 +1562,7 @@ class PyController extends utils.Adapter {
             // had stopped, which is what is waited for. js-controller does not wait long; whatever is
             // not finished by then is made up for by the next start.
             this.unloading.abort();
-            void Promise.allSettled(this.builds).then(() => callback());
+            void this.builds.idle().then(() => callback());
         } catch {
             callback();
         }
