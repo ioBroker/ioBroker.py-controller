@@ -42,6 +42,7 @@ import {
     systemVenvCommand,
     venvCommand,
 } from './environments.js';
+import { FailedBuilds, type FailedBuild } from './failures.js';
 import { InstanceSwitch } from './instances.js';
 import { readPackages } from './packages.js';
 import { Queue } from './queue.js';
@@ -292,16 +293,6 @@ interface PythonAdapterInfo {
     dependencyHash?: string;
 }
 
-/** A build that failed, and what it was attempted with. */
-interface FailedBuild {
-    /** {@link buildSignature} of the attempt */
-    signature: string;
-    /** When it failed, ISO 8601 */
-    at: string;
-    /** The gist of what went wrong, short enough for a state */
-    error: string;
-}
-
 /**
  * One line of the diagnosis table in the settings page.
  *
@@ -430,14 +421,8 @@ class PyController extends utils.Adapter {
     private reconcileTimer: ioBroker.Timeout | undefined = undefined;
     /** Guards against a second pass starting while one is still running */
     private reconciling = false;
-    /**
-     * Builds that failed, by adapter name, until their inputs change.
-     *
-     * Retrying a failed build with the same inputs fails the same way, and each attempt stops the
-     * adapter's instances and empties its venv -- whose re-enabling then triggers the next attempt.
-     * Only in memory: a restart of this adapter is a deliberate retry, like the rebuild buttons.
-     */
-    private failedBuilds = new Map<string, FailedBuild>();
+    /** The builds that failed, and when each may be tried again */
+    private readonly failedBuilds = new FailedBuilds();
     /** Aborted when this adapter is being stopped; ends a build that is still running */
     private readonly unloading = new AbortController();
     /** Every build goes through here, whoever asked for it, so that there is only one at a time */
@@ -492,7 +477,7 @@ class PyController extends utils.Adapter {
             );
         }
 
-        if ((this.config as { autoBuildEnvironments?: boolean }).autoBuildEnvironments !== false) {
+        if (this.buildsAutomatically) {
             await this.reconcileEnvironments(adapters);
 
             if (this.unloading.signal.aborted) {
@@ -1057,12 +1042,8 @@ class PyController extends utils.Adapter {
             this.failedBuilds.delete(info.name);
             this.log.info(`Environment for ${info.name} ${info.version} is ready`);
         } catch (e) {
-            this.failedBuilds.set(info.name, {
-                signature: buildSignature(info),
-                at: new Date().toISOString(),
-                // The original error, the one thrown below has no stderr.
-                error: shortError(e),
-            });
+            // The original error, the one thrown below has no stderr.
+            this.rememberFailure(info, shortError(e));
             // Every caller reports the message, and without the command's output it only names
             // the command that failed, not why.
             throw new Error(describeFailure(e));
@@ -1205,12 +1186,16 @@ class PyController extends utils.Adapter {
                 });
             }
 
-            const failed = adapter.ready ? undefined : this.blockedBuild(adapter);
+            const failed = adapter.ready ? undefined : this.failedBuildOf(adapter);
 
             await this.setState(`${base}.ready`, { val: adapter.ready, ack: true });
             await this.setState(`${base}.status`, {
                 val: failed
-                    ? `build failed for these settings: ${failed.error}; change the settings or rebuild manually`
+                    ? `build failed for these settings: ${failed.error}; ${
+                          this.buildsAutomatically
+                              ? `next attempt at ${new Date(failed.retryAt).toLocaleString()} or when the settings change`
+                              : 'change the settings or rebuild manually'
+                      }`
                     : environmentState(adapter),
                 ack: true,
             });
@@ -1373,18 +1358,42 @@ class PyController extends utils.Adapter {
         }
     }
 
+    /** Whether environments are built without somebody asking for it. */
+    private get buildsAutomatically(): boolean {
+        return (this.config as { autoBuildEnvironments?: boolean }).autoBuildEnvironments !== false;
+    }
+
     /**
-     * The failed build that still applies to this adapter, if there is one.
+     * Remember that a build failed, and see to it that it is tried again later.
+     *
+     * @param info the adapter whose environment could not be built
+     * @param error the gist of what went wrong
+     */
+    private rememberFailure(info: PythonAdapterInfo, error: string): void {
+        // Not a failure of the build: this adapter is being stopped, and its next start repeats it.
+        if (this.unloading.signal.aborted) {
+            return;
+        }
+
+        const delay = this.failedBuilds.add(info.name, buildSignature(info), error, Date.now());
+
+        if (this.buildsAutomatically) {
+            this.log.info(`Trying to build ${info.name} again in ${delay / 60_000} minutes`);
+            // Only a pass like any other: it finds out by itself whether there is still something to do.
+            this.setTimeout(() => this.scheduleReconcile(), delay);
+        }
+    }
+
+    /**
+     * The failed build because of which this adapter's environment is not built now, if there is one.
      *
      * Applies only while the adapter's version, editable flag, pyproject.toml and user packages
      * are what they were when the build failed. Any change there is a new request and is built.
      *
      * @param adapter the adapter as it is now
      */
-    private blockedBuild(adapter: PythonAdapterInfo): FailedBuild | undefined {
-        const failed = this.failedBuilds.get(adapter.name);
-
-        return failed?.signature === buildSignature(adapter) ? failed : undefined;
+    private failedBuildOf(adapter: PythonAdapterInfo): FailedBuild | undefined {
+        return this.failedBuilds.get(adapter.name, buildSignature(adapter));
     }
 
     /**
@@ -1416,15 +1425,13 @@ class PyController extends utils.Adapter {
             return;
         }
 
-        // The same inputs fail the same way. Retrying would stop the instances and empty the venv for
-        // nothing, and starting the instances again is an object change that brings the next pass
-        // right back here. The error was logged when it happened.
-        const failed = this.blockedBuild(adapter);
+        // Trying again right away would stop the instances and empty the venv for nothing, and starting
+        // the instances again is an object change that brings the next pass right back here. The error
+        // was logged when it happened.
+        const failed = this.failedBuildOf(adapter);
 
-        if (failed) {
-            this.log.debug(
-                `Environment for ${name} is ${why}, not rebuilding: the build failed at ${failed.at} with the same settings`,
-            );
+        if (failed && !(this.buildsAutomatically && Date.now() >= failed.retryAt)) {
+            this.log.debug(`Environment for ${name} is ${why}, not rebuilding: the build has just failed`);
             return;
         }
 

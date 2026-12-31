@@ -186,7 +186,7 @@ testing.tests.integration(root, {
                 await removeDemo(getHarness());
             });
 
-            it('is not repeated until the settings change', async function () {
+            it('is not repeated right away, but as soon as the settings change', async function () {
                 this.timeout(240_000);
                 const harness = getHarness();
 
@@ -195,7 +195,7 @@ testing.tests.integration(root, {
                 await harness.startAdapterAndWait(true);
                 assert.equal(countLogs(harness, 'Building environment for slowdemo'), 1);
                 assert.equal(countLogs(harness, 'Could not build the environment for slowdemo'), 1);
-                assert.match(await demoState(harness, 'status'), /^build failed for these settings: (?!Using).*humanize/);
+                assert.match(await demoState(harness, 'status'), /^build failed for these settings: (?!Using).*humanize.*; next attempt at /);
 
                 // Any change to the instance leads to a new pass, which must not lead to a new build.
                 harness.clearLogs();

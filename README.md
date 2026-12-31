@@ -70,10 +70,12 @@ also applies to every other instance of that adapter, and can conflict with what
 for (`humanize>=4.10` in `python.0`). If the requirements cannot be met together, the environment
 cannot be built and none of the instances can start from it.
 
-A build that failed is not retried automatically while its inputs stay the same; it would only fail
-the same way again. `adapters.<name>.status` says that it failed and why. It is retried as soon as
-the adapter version, its dependencies or the `userPackages` change, when the environment is rebuilt
-by hand, or when py-controller restarts.
+A build that failed is tried again after 10 minutes, and then at growing intervals of up to 6 hours, so
+that a short network outage does not need anybody to step in. `adapters.<name>.status` says why it
+failed and when the next attempt is due. It is tried immediately when the adapter version, its
+dependencies or the `userPackages` change, when the environment is rebuilt by hand, or when
+py-controller restarts. If building environments automatically is switched off, a failed build is not
+repeated on its own.
 
 ## The contract with js-controller
 
@@ -209,7 +211,7 @@ before.
 * (@GermanBluefox) Stopping py-controller ends a build that is running
 * (@GermanBluefox) Downloading uv and building an environment are limited in time, so one that hangs no longer blocks everything after it
 * (@GermanBluefox) Environments are built one after the other: rebuilding one by hand no longer starts a second, automatic build of the same environment
-* (@GermanBluefox) A failed environment build is no longer retried in a loop; it is retried when the adapter version, its dependencies or the userPackages change, or on manual rebuild (#45)
+* (@GermanBluefox) A failed environment build is no longer retried in a loop, but after 10 minutes and then at growing intervals of up to 6 hours; immediately when the adapter version, its dependencies or the userPackages change, or on manual rebuild (#45)
 * (@GermanBluefox) An instance whose adapter is not installed on this host is no longer stopped for a build that can only fail
 * (@GermanBluefox) Documented that userPackages apply to all instances of an adapter (#45)
 * (@GermanBluefox) No more warning about the directory with the downloaded uv

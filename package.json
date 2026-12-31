@@ -40,7 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && npm run build:gui",
     "test:package": "mocha test/package --exit --config test/mocharc.custom.json",
-    "test:unit": "mocha test/check test/packages test/environments test/instances test/command test/queue test/uv --exit --config test/mocharc.custom.json",
+    "test:unit": "mocha test/check test/packages test/environments test/instances test/command test/failures test/queue test/uv --exit --config test/mocharc.custom.json",
     "test:integration": "mocha test/integration --exit --config test/mocharc.custom.json",
     "watch": "tsc -p tsconfig.build.json --watch",
     "lint": "eslint -c eslint.config.mjs",
