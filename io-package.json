@@ -56,7 +56,7 @@
     ],
     "globalDependencies": [
       {
-        "admin": ">=7.6.20"
+        "admin": ">=8.0.0"
       }
     ],
     "news": {
@@ -143,7 +143,19 @@
       "type": "state",
       "common": {
         "role": "indicator.connected",
-        "name": "Bereit",
+        "name": {
+          "en": "Ready",
+          "de": "Bereit",
+          "ru": "Готов",
+          "pt": "Pronto",
+          "nl": "Gereed",
+          "fr": "Prêt",
+          "it": "Pronto",
+          "es": "Listo",
+          "pl": "Gotowy",
+          "uk": "Готовий",
+          "zh-cn": "就绪"
+        },
         "type": "boolean",
         "read": true,
         "write": false,
@@ -174,6 +186,14 @@
         "read": true,
         "write": false,
         "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "adapters",
+      "type": "folder",
+      "common": {
+        "name": "Python adapters"
       },
       "native": {}
     }

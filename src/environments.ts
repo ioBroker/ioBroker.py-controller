@@ -136,3 +136,34 @@ export function systemVenvCommand(
         options: { cwd: target.pythonDir },
     };
 }
+
+/**
+ * Folder under which each adapter's environment is reported.
+ *
+ * One place to look for "is this adapter's environment there, and what is in it", without opening
+ * a configuration dialog: `py-controller.0.adapters.<name>.*`.
+ */
+export const ADAPTERS_FOLDER = 'adapters';
+
+/**
+ * Id of the channel an adapter's environment is reported under, without the namespace.
+ *
+ * The only place where a name becomes part of an id. js-controller handles only instance objects
+ * whose name consists of the characters let through here, so those names are kept as they are.
+ * Anything else, such as a dot or a space in the name of a directory, would end up as a different
+ * level or an invalid id.
+ *
+ * @param name name of the adapter without the `iobroker.` prefix
+ */
+export function adapterObjectId(name: string): string {
+    return `${ADAPTERS_FOLDER}.${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+/**
+ * Whether other adapters keep settings in an object, e.g. a history adapter.
+ *
+ * @param obj the object to look at
+ */
+export function hasCustomSettings(obj: ioBroker.StateObject): boolean {
+    return Object.values(obj.common?.custom ?? {}).some(Boolean);
+}

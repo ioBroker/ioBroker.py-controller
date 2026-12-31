@@ -7,14 +7,49 @@
  *
  * The `check` command is the interesting one to exercise here, because it is the piece a user
  * reaches for when something is wrong -- if it throws, it does so exactly when it is needed most.
+ *
+ * Rebuilding is done with a Python adapter from `fixtures`, whose installation takes a few seconds.
+ * Only the adapter under test runs here, no controller that would start or stop instances, so its
+ * instance is nothing but an object -- which is all that stopping and starting it writes to.
  */
 
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import testing from '@iobroker/testing';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const DEMO = 'iobroker.slowdemo';
+const DEMO_INSTANCE = 'system.adapter.slowdemo.0';
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const demoDir = harness => path.join(harness.testAdapterDir, '..', DEMO);
+
+/** Install the Python adapter from `fixtures` with one enabled instance. */
+async function installDemo(harness) {
+    await fs.cp(path.join(root, 'test/fixtures', DEMO), demoDir(harness), { recursive: true });
+    await harness.objects.setObjectAsync(DEMO_INSTANCE, {
+        type: 'instance',
+        common: { name: 'slowdemo', version: '1.0.0', platform: 'Python', enabled: true },
+        native: {},
+    });
+}
+
+/** Remove all of it again: on a developer's machine the next run starts with the same directory. */
+async function removeDemo(harness) {
+    // Windows: what a killed uv had started itself runs to its end and holds on to its directory.
+    const patiently = { recursive: true, force: true, maxRetries: 10, retryDelay: 500 };
+
+    await harness.stopAdapter();
+    await harness.objects.delObjectAsync(DEMO_INSTANCE);
+    await fs.rm(demoDir(harness), patiently);
+    await fs.rm(path.join(harness.testAdapterDir, '../../iobroker-data/py/slowdemo'), patiently);
+}
+
+const countLogs = (harness, text) => harness.getLogs().filter(({ message }) => message.includes(text)).length;
 
 testing.tests.integration(root, {
     defineAdditionalTests({ suite }) {
@@ -70,6 +105,70 @@ testing.tests.integration(root, {
                 const second = uvRow(await check(harness));
 
                 assert.deepEqual(second, first, 'the check changed what it was checking');
+            });
+        });
+
+        suite('rebuilding an environment', getHarness => {
+            after(async function () {
+                this.timeout(30_000);
+                await removeDemo(getHarness());
+            });
+
+            it('builds once when asked by hand, although stopping the instance is a change it reacts to', async function () {
+                this.timeout(240_000);
+                const harness = getHarness();
+
+                await installDemo(harness);
+                await harness.startAdapterAndWait(true);
+                // The start has gone through all environments. Next to them lies the uv it downloaded,
+                // unless the machine has one of its own.
+                assert.equal(countLogs(harness, 'does not look like an environment'), 0);
+                harness.clearLogs();
+
+                const response = await new Promise(resolve =>
+                    harness.sendTo('py-controller.0', 'rebuild', { name: 'slowdemo' }, resolve),
+                );
+                assert.deepEqual(response, { ok: true });
+
+                // Long enough for a second build to have started, had there been a reason for one.
+                await wait(5_000);
+
+                assert.equal(countLogs(harness, 'Building environment for slowdemo'), 1);
+                assert.equal(countLogs(harness, `Stopping ${DEMO_INSTANCE}`), 1);
+                assert.equal(countLogs(harness, `Starting ${DEMO_INSTANCE}`), 1);
+                assert.equal((await harness.objects.getObjectAsync(DEMO_INSTANCE)).common.enabled, true);
+                assert.equal((await harness.states.getStateAsync('py-controller.0.adapters.slowdemo.ready')).val, true);
+            });
+        });
+
+        suite('being stopped while it builds an environment', getHarness => {
+            after(async function () {
+                this.timeout(30_000);
+                await removeDemo(getHarness());
+            });
+
+            it('leaves no instance disabled without a note to enable it again', async function () {
+                this.timeout(120_000);
+                const harness = getHarness();
+                const enabled = async () => (await harness.objects.getObjectAsync(DEMO_INSTANCE)).common.enabled;
+
+                await installDemo(harness);
+                await harness.startAdapterAndWait();
+
+                while (!countLogs(harness, 'Building environment for slowdemo')) {
+                    await wait(100);
+                }
+                // Into the installation, which takes five seconds.
+                await wait(2_000);
+                assert.equal(await enabled(), false);
+                await harness.stopAdapter();
+
+                assert.equal(countLogs(harness, 'Environment for slowdemo 1.0.0 is ready'), 0);
+
+                // js-controller gives an adapter half a second to end. Usually that is enough to enable
+                // the instance; if not, the note is what the next start goes by.
+                const note = await harness.objects.getObjectAsync('py-controller.0.info.installing');
+                assert.ok((await enabled()) || note.native.stoppedInstances[DEMO_INSTANCE]);
             });
         });
     },

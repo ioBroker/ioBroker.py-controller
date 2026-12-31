@@ -31,9 +31,20 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { runCheck, type CheckOutcome, type Finding } from './check.js';
-import { interpreterFindCommand, pruneDecision, systemVenvCommand, venvCommand } from './environments.js';
+import { runLimited } from './command.js';
+import {
+    ADAPTERS_FOLDER,
+    adapterObjectId,
+    hasCustomSettings,
+    interpreterFindCommand,
+    pruneDecision,
+    systemVenvCommand,
+    venvCommand,
+} from './environments.js';
+import { InstanceSwitch } from './instances.js';
 import { readPackages } from './packages.js';
-import { downloadUv, managedUvPath } from './uv.js';
+import { Queue } from './queue.js';
+import { downloadUv, managedUvPath, UV_DIR } from './uv.js';
 
 const run = promisify(execFile);
 
@@ -97,18 +108,19 @@ const SYSTEM_ADAPTER_PREFIX = 'system.adapter.';
 const STAMP_FILE = 'environment.json';
 
 /**
- * Channel under which each adapter's environment is reported.
+ * How long creating a venv may take.
  *
- * One place to look for "is this adapter's environment there, and what is in it", without opening
- * a configuration dialog: `py-controller.0.adapters.<name>.*`.
+ * Usually seconds, but `uv venv` downloads an interpreter first when the host has none that fits.
  */
-const ADAPTERS_CHANNEL = 'adapters';
+const VENV_TIMEOUT_MS = 30 * 60_000;
 
-/** How long to wait for an instance to actually be gone before rebuilding its environment. */
-const STOP_TIMEOUT_MS = 15_000;
-
-/** How often to look while waiting for that. */
-const STOP_POLL_MS = 250;
+/**
+ * How long one `uv pip install` may take.
+ *
+ * Only there so that a command that hangs ends at all. Where no wheel fits the platform, packages
+ * are compiled, and on a small ARM board that takes hours without anything being wrong.
+ */
+const INSTALL_TIMEOUT_MS = 3 * 60 * 60_000;
 
 interface EnvironmentStamp {
     /** `common.version` of the adapter the environment was built for */
@@ -319,7 +331,7 @@ const ADAPTER_STATE_OBJECTS: Record<string, ioBroker.StateCommon> = {
     ready: {
         name: 'Environment is present and current',
         type: 'boolean',
-        role: 'indicator.state',
+        role: 'indicator',
         read: true,
         write: false,
     },
@@ -395,6 +407,12 @@ class PyController extends utils.Adapter {
     private reconcileTimer: ioBroker.Timeout | undefined = undefined;
     /** Guards against a second pass starting while one is still running */
     private reconciling = false;
+    /** Aborted when this adapter is being stopped; ends a build that is still running */
+    private readonly unloading = new AbortController();
+    /** Every build goes through here, whoever asked for it, so that there is only one at a time */
+    private readonly builds = new Queue();
+    /** Stops and starts the instances whose environment is replaced */
+    private readonly instances = new InstanceSwitch(this, this.unloading.signal);
 
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({ ...options, name: 'py-controller' });
@@ -409,6 +427,9 @@ class PyController extends utils.Adapter {
         await fs.mkdir(this.envRoot, { recursive: true });
 
         await this.ensureProgressObjects();
+        await this.updateObjects();
+        // First of all, and not after the builds below: whatever comes next can take long or fail.
+        await this.instances.resume();
 
         this.uvPath = await this.findUv();
         await this.publishUvVersion();
@@ -438,6 +459,10 @@ class PyController extends utils.Adapter {
 
         if ((this.config as { autoBuildEnvironments?: boolean }).autoBuildEnvironments !== false) {
             await this.reconcileEnvironments(adapters);
+
+            if (this.unloading.signal.aborted) {
+                return;
+            }
             // Re-read: what matters in the states below is what the build produced, not what was
             // there before it ran.
             adapters = await this.discoverPythonAdapters();
@@ -522,6 +547,10 @@ class PyController extends utils.Adapter {
             // change would drown the log.
             if (adapters.some((adapter) => !adapter.ready)) {
                 await this.reconcileEnvironments(adapters);
+
+                if (this.unloading.signal.aborted) {
+                    return;
+                }
                 adapters = await this.discoverPythonAdapters();
             }
 
@@ -847,32 +876,49 @@ class PyController extends utils.Adapter {
     }
 
     /**
+     * Build an adapter's environment, whether or not it looks current.
+     *
+     * @param name name of the adapter without the `iobroker.` prefix
+     */
+    private async buildEnvironment(name: string): Promise<void> {
+        // Described when it is this build's turn: the one before it may have been for this adapter.
+        await this.builds.run(async () => this.replaceEnvironment(await this.describeAdapter(name)));
+    }
+
+    /**
      * Creates an adapter's venv and installs its dependencies.
      *
      * One venv per adapter, not per instance: the isolation is meant to guard
      * against version conflicts between adapters, not between instances of the
      * same adapter.
      *
+     * Only to be called from within {@link builds}.
+     *
      * @param info the adapter whose environment to build
      */
-    private async buildEnvironment(info: PythonAdapterInfo): Promise<void> {
-        if (!this.uvPath) {
+    private async replaceEnvironment(info: PythonAdapterInfo): Promise<void> {
+        const uvPath = this.uvPath;
+        const signal = this.unloading.signal;
+
+        if (!uvPath) {
             throw new Error('uv is missing -- cannot build the environment');
         }
+        signal.throwIfAborted();
+
+        const instances = await this.instances.enabledInstancesOf(info.name);
 
         // Nothing may be running out of the venv while it is replaced. On Windows an interpreter
         // that is executing holds its own image open, so `uv venv --clear` cannot delete
         // `Scripts\\python.exe` and the whole rebuild fails with "Zugriff verweigert (os error 5)".
         // Elsewhere the removal succeeds and the running process is left with a half-deleted
         // environment, which is worse: it fails later and somewhere else.
-        const stopped = await this.stopInstancesOf(info.name);
-        // Before anything is touched, not after: from here until the stamp is rewritten the
-        // environment is not something to start an adapter from, and saying so is the only way
-        // js-controller can know. It also survives this process being killed mid-build, which is
-        // exactly when a half-filled venv would otherwise look finished.
-        await this.markBuilding(info);
-
         try {
+            await this.instances.stop(instances);
+            // Before anything is touched, not after: from here until the stamp is rewritten the
+            // environment is not something to start an adapter from, and saying so is the only way
+            // js-controller can know. It also survives this process being killed mid-build, which is
+            // exactly when a half-filled venv would otherwise look finished.
+            await this.markBuilding(info);
             await this.progress(`Creating the environment for ${info.name} ${info.version}`);
             this.log.info(
                 `Building environment for ${info.name} ${info.version}${info.editable ? ' (editable, linked to its sources)' : ''} ...`,
@@ -886,7 +932,9 @@ class PyController extends utils.Adapter {
             let interpreter = '';
 
             try {
-                interpreter = (await run(this.uvPath, find.args, find.options)).stdout.trim();
+                interpreter = (
+                    await runLimited(uvPath, find.args, { ...find.options, timeout: VENV_TIMEOUT_MS, signal })
+                ).trim();
             } catch (e) {
                 this.log.debug(
                     `uv could not name an interpreter for ${info.name}: ${e instanceof Error ? e.message : String(e)}`,
@@ -899,9 +947,10 @@ class PyController extends utils.Adapter {
                 const venv = systemVenvCommand(interpreter, info);
 
                 try {
-                    await run(venv.command, venv.args, venv.options);
+                    await runLimited(venv.command, venv.args, { ...venv.options, timeout: VENV_TIMEOUT_MS, signal });
                     built = true;
                 } catch (e) {
+                    signal.throwIfAborted();
                     // An interpreter without a working venv module -- Debian without python3-venv,
                     // for one -- is no reason to leave the adapter without an environment.
                     this.log.warn(
@@ -918,7 +967,7 @@ class PyController extends utils.Adapter {
                 // see venvCommand.
                 const venv = venvCommand(info);
 
-                await run(this.uvPath, venv.args, venv.options);
+                await runLimited(uvPath, venv.args, { ...venv.options, timeout: VENV_TIMEOUT_MS, signal });
             }
             // --refresh, because uv caches the package index: a version published minutes ago is
             // otherwise reported as non-existent.
@@ -931,7 +980,7 @@ class PyController extends utils.Adapter {
             install.push('.');
 
             await this.progress(`Installing ${info.name} and its dependencies`);
-            await run(this.uvPath, install, { cwd: info.pythonDir });
+            await runLimited(uvPath, install, { cwd: info.pythonDir, timeout: INSTALL_TIMEOUT_MS, signal });
 
             // The user's own packages go in afterwards, in one call: a single resolution sees all
             // of them together with what the adapter already requires, so a conflict is reported
@@ -939,14 +988,11 @@ class PyController extends utils.Adapter {
             if (info.userPackages.length) {
                 await this.progress(`Installing ${info.userPackages.join(', ')} for ${info.name}`);
                 this.log.info(`Installing user packages for ${info.name}: ${info.userPackages.join(', ')}`);
-                await run(this.uvPath, [
-                    'pip',
-                    'install',
-                    '--refresh',
-                    '--python',
-                    info.interpreter,
-                    ...info.userPackages,
-                ]);
+                await runLimited(
+                    uvPath,
+                    ['pip', 'install', '--refresh', '--python', info.interpreter, ...info.userPackages],
+                    { timeout: INSTALL_TIMEOUT_MS, signal },
+                );
             }
 
             // Only after the install succeeded -- a stamp written earlier would mark a half-built
@@ -958,11 +1004,11 @@ class PyController extends utils.Adapter {
             // the command that failed, not why.
             throw new Error(describeFailure(e));
         } finally {
+            // Also after a failed or interrupted build. Leaving an instance disabled would be this
+            // adapter silently changing the user's configuration; js-controller declines to start it
+            // while the environment is broken anyway, and says so.
+            await this.instances.start(instances);
             await this.progress(null);
-            // Also after a failed build. Leaving an instance disabled would be this adapter
-            // silently changing the user's configuration; js-controller declines to start it while
-            // the environment is broken anyway, and says so.
-            await this.startInstances(stopped);
         }
     }
 
@@ -1017,6 +1063,32 @@ class PyController extends utils.Adapter {
     }
 
     /**
+     * Bring the objects of an installation that is older than this version up to date.
+     *
+     * js-controller never changes the name of an object that exists already, and the states below
+     * `adapters` are only created when they are missing -- so what was wrong in an earlier version
+     * stays wrong until somebody corrects it. Only the exact old values are replaced: a name the
+     * user chose is theirs.
+     */
+    private async updateObjects(): Promise<void> {
+        await this.setObjectNotExistsAsync(ADAPTERS_FOLDER, {
+            type: 'folder',
+            common: { name: 'Python adapters' },
+            native: {},
+        });
+
+        const connection = this.ioPack.instanceObjects?.find((obj) => obj._id === 'info.connection');
+
+        for (const [id, obj] of Object.entries(await this.getAdapterObjectsAsync())) {
+            if (id === `${this.namespace}.info.connection` && obj.common.name === 'Bereit' && connection) {
+                await this.extendForeignObjectAsync(id, { common: { name: connection.common.name } });
+            } else if (obj.type === 'state' && obj.common.role === 'indicator.state') {
+                await this.extendForeignObjectAsync(id, { common: { role: 'indicator' } });
+            }
+        }
+    }
+
+    /**
      * Report which uv is in use, or that there is none.
      *
      * Written once at startup. uv is either found on the system or downloaded by this adapter, and
@@ -1054,7 +1126,7 @@ class PyController extends utils.Adapter {
      */
     private async publishAdapterStates(adapters: PythonAdapterInfo[]): Promise<void> {
         for (const adapter of adapters) {
-            const base = `${ADAPTERS_CHANNEL}.${adapter.name}`;
+            const base = adapterObjectId(adapter.name);
 
             await this.setObjectNotExistsAsync(base, {
                 type: 'channel',
@@ -1106,7 +1178,8 @@ class PyController extends utils.Adapter {
         }
 
         for (const entry of entries) {
-            if (!entry.isDirectory()) {
+            // The uv this adapter downloaded lies here as well and belongs to no adapter.
+            if (!entry.isDirectory() || entry.name === UV_DIR) {
                 continue;
             }
 
@@ -1133,11 +1206,42 @@ class PyController extends utils.Adapter {
 
             try {
                 await fs.rm(envDir, { recursive: true, force: true });
-                await this.delObjectAsync(`${ADAPTERS_CHANNEL}.${entry.name}`, { recursive: true });
+                await this.removeAdapterObjects(entry.name);
                 this.log.info(`Removed the environment of "${entry.name}", which is no longer installed`);
             } catch (e) {
                 this.log.warn(`Could not remove the environment of "${entry.name}": ${(e as Error).message}`);
             }
+        }
+    }
+
+    /**
+     * Remove what was reported about an adapter that is no longer installed.
+     *
+     * Unless the user attached something to it. Settings like the ones for a history adapter are
+     * deleted together with the object and cannot be brought back, so then everything stays and only
+     * the values are corrected -- nothing else would, now that the environment is gone.
+     *
+     * @param name name of the adapter whose environment was removed
+     */
+    private async removeAdapterObjects(name: string): Promise<void> {
+        const base = adapterObjectId(name);
+        const states = await this.getForeignObjectsAsync(`${this.namespace}.${base}.*`, 'state');
+
+        if (!Object.values(states).some(hasCustomSettings)) {
+            await this.delObjectAsync(base, { recursive: true });
+            return;
+        }
+
+        this.log.warn(
+            `Keeping the objects below ${this.namespace}.${base}, although "${name}" is no longer installed: ` +
+                'they have custom settings, e.g. for a history adapter. Delete them by hand when they are no longer needed.',
+        );
+
+        for (const state of Object.keys(ADAPTER_STATE_OBJECTS)) {
+            await this.setState(`${base}.${state}`, {
+                val: state === 'ready' ? false : state === 'status' ? 'missing' : '',
+                ack: true,
+            });
         }
     }
 
@@ -1181,97 +1285,54 @@ class PyController extends utils.Adapter {
      * @param adapters the adapters found on this host
      */
     private async reconcileEnvironments(adapters: PythonAdapterInfo[]): Promise<void> {
-        for (const adapter of adapters) {
-            if (adapter.ready) {
-                continue;
-            }
-
-            const why = !adapter.stale
-                ? 'missing'
-                : adapter.stamp === null
-                  ? 'unstamped'
-                  : `built for ${adapter.stamp.adapterVersion}, installed is ${adapter.version}`;
-
-            if (!this.uvPath) {
-                this.log.warn(`Environment for ${adapter.name} is ${why}, but uv is unavailable`);
+        for (const { name, ready } of adapters) {
+            if (ready) {
                 continue;
             }
 
             try {
-                this.log.info(`Environment for ${adapter.name} is ${why} -- rebuilding`);
-                await this.buildEnvironment(adapter);
+                await this.builds.run(() => this.buildIfNeeded(name));
             } catch (e) {
-                this.log.error(`Could not build the environment for ${adapter.name}: ${(e as Error).message}`);
+                if (this.unloading.signal.aborted) {
+                    this.log.info(`Building ${name} was interrupted, the next start of this adapter repeats it`);
+                    return;
+                }
+                this.log.error(`Could not build the environment for ${name}: ${(e as Error).message}`);
             }
         }
     }
 
     /**
-     * Stop the enabled instances of an adapter so its environment can be replaced
+     * Build an adapter's environment unless it is current.
      *
-     * Clearing `enabled` is the same mechanism the admin UI uses; js-controller notices the object
-     * change and shuts the process down. Waiting for that to happen is the point -- the venv cannot
-     * be deleted while an interpreter inside it is running.
+     * Looked at again although the caller already did: an environment that is being rebuilt by hand
+     * looks unfinished, and by the time that rebuild is over and it is this one's turn, there is
+     * usually nothing left to do.
      *
-     * @param adapterName name of the adapter without the `iobroker.` prefix
-     * @returns the instance ids that were enabled, to be handed to {@link startInstances}
+     * Only to be called from within {@link builds}.
+     *
+     * @param name name of the adapter without the `iobroker.` prefix
      */
-    private async stopInstancesOf(adapterName: string): Promise<string[]> {
-        const view = await this.getObjectViewAsync('system', 'instance', {
-            startkey: `${SYSTEM_ADAPTER_PREFIX}${adapterName}.`,
-            endkey: `${SYSTEM_ADAPTER_PREFIX}${adapterName}.香`,
-        });
-        const stopped: string[] = [];
+    private async buildIfNeeded(name: string): Promise<void> {
+        const adapter = await this.describeAdapter(name);
 
-        for (const row of view?.rows ?? []) {
-            const obj = row.value;
-
-            if (!obj?.common?.enabled) {
-                continue;
-            }
-
-            this.log.info(`Stopping ${obj._id} to rebuild its environment`);
-            await this.extendForeignObjectAsync(obj._id, { common: { enabled: false } });
-            stopped.push(obj._id);
+        if (adapter.ready) {
+            return;
         }
 
-        await Promise.all(stopped.map((id) => this.waitUntilStopped(id)));
+        const why = !adapter.stale
+            ? 'missing'
+            : adapter.stamp === null
+              ? 'unstamped'
+              : `built for ${adapter.stamp.adapterVersion}, installed is ${adapter.version}`;
 
-        return stopped;
-    }
-
-    /**
-     * Wait for an instance's process to be gone
-     *
-     * @param instanceId full object id, `system.adapter.<name>.<n>`
-     */
-    private async waitUntilStopped(instanceId: string): Promise<void> {
-        const deadline = Date.now() + STOP_TIMEOUT_MS;
-
-        while (Date.now() < deadline) {
-            const alive = await this.getForeignStateAsync(`${instanceId}.alive`);
-
-            if (!alive?.val) {
-                return;
-            }
-            await this.delay(STOP_POLL_MS);
+        if (!this.uvPath) {
+            this.log.warn(`Environment for ${name} is ${why}, but uv is unavailable`);
+            return;
         }
 
-        // Not fatal on its own: the build may still succeed, and if it does not, the error names
-        // the real obstacle. Saying so beats a bare permission error further down.
-        this.log.warn(`${instanceId} did not stop within ${STOP_TIMEOUT_MS / 1000}s -- rebuilding anyway`);
-    }
-
-    /**
-     * Re-enable instances that {@link stopInstancesOf} disabled
-     *
-     * @param instanceIds what that call returned
-     */
-    private async startInstances(instanceIds: string[]): Promise<void> {
-        for (const id of instanceIds) {
-            this.log.info(`Starting ${id} again`);
-            await this.extendForeignObjectAsync(id, { common: { enabled: true } });
-        }
+        this.log.info(`Environment for ${name} is ${why} -- rebuilding`);
+        await this.replaceEnvironment(adapter);
     }
 
     private async onMessage(obj: ioBroker.Message): Promise<void> {
@@ -1294,8 +1355,8 @@ class PyController extends utils.Adapter {
                 // Checked against what is actually installed, not taken on trust. `describeAdapter`
                 // builds paths from the name it is given, and a name that belongs to no Python
                 // adapter would send it looking for an environment directory that has nothing to do
-                // with this adapter -- and, with the wrong name, `stopInstancesOf` would stop
-                // somebody else's instances on the way.
+                // with this adapter -- and, with the wrong name, somebody else's instances would be
+                // stopped on the way.
                 const known = await this.discoverPythonAdapters();
                 const adapter = known.find((candidate) => candidate.name === name);
 
@@ -1305,7 +1366,7 @@ class PyController extends utils.Adapter {
                 }
 
                 try {
-                    await this.buildEnvironment(adapter);
+                    await this.buildEnvironment(adapter.name);
                     this.reply(obj, { ok: true });
                 } catch (e) {
                     this.log.error(`Rebuilding the environment for ${name} failed: ${(e as Error).message}`);
@@ -1315,7 +1376,9 @@ class PyController extends utils.Adapter {
                     // rebuild -- successful or not -- they describe the environment as it was
                     // before it. Re-read rather than patch: what the build produced is only known
                     // by looking.
-                    await this.publishAdapterStates(await this.discoverPythonAdapters());
+                    if (!this.unloading.signal.aborted) {
+                        await this.publishAdapterStates(await this.discoverPythonAdapters());
+                    }
                 }
                 break;
             }
@@ -1363,7 +1426,7 @@ class PyController extends utils.Adapter {
 
         for (const adapter of adapters) {
             try {
-                await this.buildEnvironment(adapter);
+                await this.buildEnvironment(adapter.name);
                 // Re-read rather than trust the pre-build value: the whole point is which SDK the
                 // environment ended up with, and that is only known afterwards.
                 const sdk = await readSdkVersion(adapter.venvDir);
@@ -1495,7 +1558,11 @@ class PyController extends utils.Adapter {
                 this.clearTimeout(this.reconcileTimer);
                 this.reconcileTimer = undefined;
             }
-            callback();
+            // Kills the command a build is waiting for. The build then enables the instances again it
+            // had stopped, which is what is waited for. js-controller does not wait long; whatever is
+            // not finished by then is made up for by the next start.
+            this.unloading.abort();
+            void this.builds.idle().then(() => callback());
         } catch {
             callback();
         }
