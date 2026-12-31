@@ -205,7 +205,7 @@ before.
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.2.0 (2026-12-31)
 * (@GermanBluefox) Requires admin 8.0.0 or newer
 * (@GermanBluefox) An instance that was stopped to rebuild its environment is started again even if py-controller was stopped or crashed during the rebuild
 * (@GermanBluefox) Stopping py-controller ends a build that is running
