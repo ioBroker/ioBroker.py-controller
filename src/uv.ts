@@ -29,6 +29,18 @@ export const UV_VERSION = '0.12.7';
 
 const RELEASE_BASE = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}`;
 
+/**
+ * How long the download of the archive may take.
+ *
+ * About 20 MB, which is most of an hour on a mobile connection throttled to 64 kbit/s -- slow, but
+ * working. A connection that goes silent is noticed much earlier: `fetch` itself gives up when
+ * nothing arrives for five minutes.
+ */
+const ARCHIVE_TIMEOUT_MS = 60 * 60_000;
+
+/** How long the download of the checksum may take, a file of a hundred bytes. */
+const CHECKSUM_TIMEOUT_MS = 60_000;
+
 /** Where a self-fetched uv is kept, below the environment root. */
 export const UV_DIR = '.bin';
 
@@ -108,9 +120,10 @@ export async function downloadUv(envRoot: string, log: (message: string) => void
 
     try {
         log(`Downloading uv ${UV_VERSION} for ${target}`);
-        const data = await fetchBuffer(`${RELEASE_BASE}/${archive}`);
+        const data = await fetchBuffer(`${RELEASE_BASE}/${archive}`, ARCHIVE_TIMEOUT_MS);
 
-        const expected = (await fetchText(`${RELEASE_BASE}/${archive}.sha256`)).trim().split(/\s+/)[0];
+        const checksum = await fetchBuffer(`${RELEASE_BASE}/${archive}.sha256`, CHECKSUM_TIMEOUT_MS);
+        const expected = checksum.toString().trim().split(/\s+/)[0];
         const actual = createHash('sha256').update(data).digest('hex');
 
         if (expected !== actual) {
@@ -199,28 +212,14 @@ async function findBinary(root: string, name: string): Promise<string> {
  * Download a URL, following the redirect GitHub release assets always issue
  *
  * @param url what to fetch
+ * @param timeout after how many milliseconds to give up, counted until the last byte
  */
-async function fetchBuffer(url: string): Promise<Buffer> {
-    const response = await fetch(url, { redirect: 'follow' });
+export async function fetchBuffer(url: string, timeout: number): Promise<Buffer> {
+    const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeout) });
 
     if (!response.ok) {
         throw new Error(`${url}: HTTP ${response.status}`);
     }
 
     return Buffer.from(await response.arrayBuffer());
-}
-
-/**
- * Download a URL as text
- *
- * @param url what to fetch
- */
-async function fetchText(url: string): Promise<string> {
-    const response = await fetch(url, { redirect: 'follow' });
-
-    if (!response.ok) {
-        throw new Error(`${url}: HTTP ${response.status}`);
-    }
-
-    return response.text();
 }

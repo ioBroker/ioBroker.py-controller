@@ -60,6 +60,13 @@ export interface CheckInput {
      * situation without a network.
      */
     latestSdkVersion?: string | null;
+    /**
+     * Whether the interpreter uv names can run `-m venv`, with what it said.
+     *
+     * Null or absent when there was no interpreter to ask -- then `uv venv` builds the environment
+     * and the question does not arise.
+     */
+    venvSupport?: { ok: boolean; detail: string } | null;
     /** Injected so the check can be exercised without touching the network */
     reachable?: (url: string) => Promise<boolean>;
 }
@@ -150,6 +157,25 @@ function checkUv(input: CheckInput): Finding {
         detail: 'not installed, and automatic download is switched off',
         hint: 'Either switch "Download uv automatically" back on, or install uv yourself and enter its path in the settings.',
     };
+}
+
+/**
+ * Can the interpreter build an environment with its own `venv` module?
+ *
+ * A warning, not an error: without it the environment is still built, by `uv venv`, at the cost of
+ * uv's trampoline on Windows.
+ *
+ * @param support what the caller observed by running the interpreter
+ */
+function checkVenv(support: { ok: boolean; detail: string }): Finding {
+    return support.ok
+        ? { subject: 'Python venv', severity: 'ok', detail: support.detail }
+        : {
+              subject: 'Python venv',
+              severity: 'warning',
+              detail: support.detail,
+              hint: 'Environments are built with uv instead. To use the interpreter itself, install python3-venv (Debian/Ubuntu/Raspberry Pi OS: apt install python3-venv).',
+          };
 }
 
 /**
@@ -303,6 +329,10 @@ export async function runCheck(input: CheckInput): Promise<CheckOutcome> {
     findings.push(await checkPlatform());
     findings.push(await checkEnvRoot(input.envRoot));
     findings.push(checkUv(input));
+
+    if (input.venvSupport) {
+        findings.push(checkVenv(input.venvSupport));
+    }
 
     // Only worth asking when something still has to be fetched -- an installation whose
     // environments are all built needs no network, and probing anyway would report a false problem

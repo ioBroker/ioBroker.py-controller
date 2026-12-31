@@ -218,6 +218,36 @@ describe('readiness check', () => {
         assert.equal(findingFor(outcome, 'uv').severity, 'warning');
     });
 
+    it('reports an interpreter that can build environments itself', async () => {
+        const outcome = await runCheck({
+            ...base,
+            adapters: [adapter()],
+            venvSupport: { ok: true, detail: '/usr/bin/python3 can build environments' },
+        });
+
+        assert.equal(outcome.ok, true);
+        assert.equal(findingFor(outcome, 'Python venv').severity, 'ok');
+    });
+
+    it('only warns about a missing venv module, and names the package', async () => {
+        // A warning, not a failure: the environment is then built with `uv venv` instead.
+        const outcome = await runCheck({
+            ...base,
+            adapters: [adapter()],
+            venvSupport: { ok: false, detail: "/usr/bin/python3 cannot run -m venv (No module named 'ensurepip')" },
+        });
+
+        assert.equal(outcome.ok, true);
+        assert.equal(findingFor(outcome, 'Python venv').severity, 'warning');
+        assert.match(findingFor(outcome, 'Python venv').hint, /python3-venv/);
+    });
+
+    it('says nothing about venv when there is no interpreter to ask', async () => {
+        const outcome = await runCheck({ ...base, adapters: [adapter()], venvSupport: null });
+
+        assert.equal(findingFor(outcome, 'Python venv'), undefined);
+    });
+
     it('fails when the environment directory cannot be written', async () => {
         // A directory under a *file*: creating one fails with ENOTDIR everywhere, at once, and
         // without depending on who the tests run as. The path this named before -- `/proc/nope/py`

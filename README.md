@@ -10,8 +10,6 @@
 Manages Python **environments** for Python adapters — provisioning interpreters,
 creating and repairing a venv per adapter, installing packages, showing state.
 
-> **Status: 0.0.1, skeleton.** Not yet runnable as an adapter.
-
 ## The split
 
 This adapter manages **no processes**. Process ownership stays with
@@ -134,7 +132,9 @@ rebuilds all of them, which is what a new SDK release calls for and what a singl
 stale adapter does not: every other adapter would be stopped, emptied and rebuilt
 from the network for nothing. Either way the adapter is stopped while its
 environment is replaced — a virtual environment cannot be exchanged underneath a
-running interpreter — and started again afterwards.
+running interpreter — and started again afterwards. That also holds when this
+adapter is stopped or crashes in the middle of it: what it had stopped is started
+the next time it runs, unless somebody changed that instance in the meantime.
 
 This is a jsonConfig custom component (`src-admin/`, built with
 `npm run build:gui`), loaded by the admin over module federation.
@@ -170,9 +170,12 @@ forum post.
 ## Removing an adapter
 
 Uninstalling a Python adapter leaves a few hundred megabytes of virtual
-environment behind, so this adapter clears it out on the next pass. Two things
-have to be true before anything is deleted: the adapter has no installation
-directory left, and the directory carries either the stamp file or a `venv`.
+environment behind, so this adapter clears it out on the next pass, together with
+the states it reported for that adapter. If one of these states has custom
+settings, for example for a history adapter, the states are kept and a warning is
+logged. Two things have to be true before anything is deleted: the adapter has no
+installation directory left, and the directory carries either the stamp file or a
+`venv`.
 Anything else under `iobroker-data/py/` is left where it is and reported in the
 log — an adapter that is installed but not yet configured keeps its environment,
 and so does whatever else somebody put there.
@@ -201,8 +204,19 @@ before.
 	### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+* (@GermanBluefox) Requires admin 8.0.0 or newer
+* (@GermanBluefox) An instance that was stopped to rebuild its environment is started again even if py-controller was stopped or crashed during the rebuild
+* (@GermanBluefox) Stopping py-controller ends a build that is running
+* (@GermanBluefox) Downloading uv and building an environment are limited in time, so one that hangs no longer blocks everything after it
+* (@GermanBluefox) Environments are built one after the other: rebuilding one by hand no longer starts a second, automatic build of the same environment
 * (@GermanBluefox) A failed environment build is no longer retried in a loop; it is retried when the adapter version, its dependencies or the userPackages change, or on manual rebuild (#45)
 * (@GermanBluefox) Documented that userPackages apply to all instances of an adapter (#45)
+* (@GermanBluefox) No more warning about the directory with the downloaded uv
+* (@GermanBluefox) The states of an uninstalled adapter are kept if they have custom settings, e.g. for a history adapter
+* (@GermanBluefox) The object `adapters` is created, `info.connection` has a translated name, and `adapters.<name>.ready` has the role `indicator`; existing installations are corrected as well
+
+### 0.1.4 (2026-12-18)
+* (@GermanBluefox) Environments are built without ensurepip, so python3-venv is no longer required on Debian; build errors include the command output (#46)
 
 ### 0.1.3 (2026-12-14)
 * (@GermanBluefox) Requires js-controller 8.0.0, the first release that starts Python adapters. Admin 7.6.20 is declared as well.
@@ -225,7 +239,7 @@ before.
 
 MIT License
 
-Copyright (c) 2026 Denis Haev <dogafox@gmail.com>
+Copyright (c) 2026 bluefox <dogafox@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

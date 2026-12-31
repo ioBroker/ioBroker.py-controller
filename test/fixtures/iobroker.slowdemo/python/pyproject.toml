@@ -1,0 +1,10 @@
+[build-system]
+requires = []
+build-backend = "backend"
+backend-path = ["."]
+
+[project]
+name = "slowdemo"
+version = "1.0.0"
+requires-python = ">=3.9"
+dependencies = []

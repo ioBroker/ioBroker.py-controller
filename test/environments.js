@@ -9,7 +9,9 @@
 import assert from 'node:assert/strict';
 
 import {
+    adapterObjectId,
     buildSignature,
+    hasCustomSettings,
     interpreterFindCommand,
     pruneDecision,
     systemVenvCommand,
@@ -117,7 +119,47 @@ describe('building without uv\'s trampoline', () => {
         const venv = systemVenvCommand('/usr/bin/python3.13', target);
 
         assert.equal(venv.command, '/usr/bin/python3.13');
-        assert.deepEqual(venv.args, ['-m', 'venv', '--clear', '/data/py/pyexample/venv']);
+        assert.deepEqual(venv.args, ['-m', 'venv', '--clear', '--without-pip', '/data/py/pyexample/venv']);
         assert.equal(venv.options.cwd, '/opt/adapters/pyexample/python');
+    });
+
+    it('does not ask for pip, so ensurepip is not needed', () => {
+        // Debian and Raspberry Pi OS ship the venv module without ensurepip unless python3-venv is
+        // installed. uv installs the packages, so the environment has no use for pip anyway.
+        assert.ok(systemVenvCommand('/usr/bin/python3', target).args.includes('--without-pip'));
+    });
+});
+
+describe('the id an adapter is reported under', () => {
+    it('keeps every name js-controller handles', () => {
+        // instanceManager.js reacts to `system.adapter.[a-zA-Z0-9-_]+.<n>` and to nothing else.
+        // An installation that already has these channels must find them again after an update.
+        for (const name of ['python', 'pyexample', 'vis-2', 'my_adapter', 'Energy-3']) {
+            assert.equal(adapterObjectId(name), `adapters.${name}`);
+        }
+    });
+
+    it('lets nothing through that changes the level or is no valid id', () => {
+        assert.equal(adapterObjectId('a.b'), 'adapters.a_b');
+        assert.equal(adapterObjectId('my backup'), 'adapters.my_backup');
+        assert.equal(adapterObjectId('x*?[]"\'ä'), 'adapters.x_______');
+    });
+});
+
+describe('custom settings of an object', () => {
+    const state = custom => ({ type: 'state', common: { name: 'x', custom } });
+
+    it('are found, whichever adapter they belong to', () => {
+        assert.equal(hasCustomSettings(state({ 'history.0': { enabled: true } })), true);
+        // Switched off is still a setting somebody made.
+        assert.equal(hasCustomSettings(state({ 'sql.0': { enabled: false } })), true);
+    });
+
+    it('are not found where there are none', () => {
+        assert.equal(hasCustomSettings(state(undefined)), false);
+        assert.equal(hasCustomSettings(state(null)), false);
+        assert.equal(hasCustomSettings(state({})), false);
+        // How a removed setting looks until js-controller has cleaned it up.
+        assert.equal(hasCustomSettings(state({ 'history.0': null })), false);
     });
 });
