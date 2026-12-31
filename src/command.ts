@@ -47,3 +47,37 @@ export async function runLimited(command: string, args: string[], limits: Comman
         throw error;
     }
 }
+
+/** How much of an error fits into a state that somebody reads in a table. */
+const SHORT_ERROR_LENGTH = 300;
+
+/**
+ * The part of a failed command's error worth showing in a state.
+ *
+ * The message of a failed command starts with the whole command line, which says what was run but
+ * not why it failed. uv puts the reason on stderr, below a line that only names the environment it
+ * works on.
+ *
+ * @param e what the command threw
+ */
+export function shortError(e: unknown): string {
+    const { stderr, killed } = (e ?? {}) as { stderr?: unknown; killed?: boolean };
+    // What was printed before the time was up is progress, not the reason.
+    const reason = typeof stderr === 'string' && !killed ? toLine(stderr) : '';
+    const text = reason || toLine(e instanceof Error ? e.message : String(e));
+
+    return text.length > SHORT_ERROR_LENGTH ? `${text.slice(0, SHORT_ERROR_LENGTH - 3)}...` : text;
+}
+
+/**
+ * Put an output into one line, without what uv says about the environment it uses.
+ *
+ * @param output what a command printed
+ */
+function toLine(output: string): string {
+    return output
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^Using (?:C?Python|PyPy) .* environment at: /.test(line))
+        .join(' ');
+}

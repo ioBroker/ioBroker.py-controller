@@ -28,15 +28,26 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const demoDir = harness => path.join(harness.testAdapterDir, '..', DEMO);
 
-/** Install the Python adapter from `fixtures` with one enabled instance. */
-async function installDemo(harness) {
-    await fs.cp(path.join(root, 'test/fixtures', DEMO), demoDir(harness), { recursive: true });
+/** Create one enabled instance of the Python adapter from `fixtures`, without installing it. */
+async function addDemoInstance(harness, native = {}) {
     await harness.objects.setObjectAsync(DEMO_INSTANCE, {
         type: 'instance',
         common: { name: 'slowdemo', version: '1.0.0', platform: 'Python', enabled: true },
-        native: {},
+        native,
     });
 }
+
+/** Install the Python adapter from `fixtures` with one enabled instance. */
+async function installDemo(harness, native) {
+    await fs.cp(path.join(root, 'test/fixtures', DEMO), demoDir(harness), { recursive: true });
+    await addDemoInstance(harness, native);
+}
+
+const demoState = async (harness, name) =>
+    (await harness.states.getStateAsync(`py-controller.0.adapters.slowdemo.${name}`))?.val;
+
+const rebuildDemo = harness =>
+    new Promise(resolve => harness.sendTo('py-controller.0', 'rebuild', { name: 'slowdemo' }, resolve));
 
 /** Remove all of it again: on a developer's machine the next run starts with the same directory. */
 async function removeDemo(harness) {
@@ -125,10 +136,7 @@ testing.tests.integration(root, {
                 assert.equal(countLogs(harness, 'does not look like an environment'), 0);
                 harness.clearLogs();
 
-                const response = await new Promise(resolve =>
-                    harness.sendTo('py-controller.0', 'rebuild', { name: 'slowdemo' }, resolve),
-                );
-                assert.deepEqual(response, { ok: true });
+                assert.deepEqual(await rebuildDemo(harness), { ok: true });
 
                 // Long enough for a second build to have started, had there been a reason for one.
                 await wait(5_000);
@@ -137,7 +145,7 @@ testing.tests.integration(root, {
                 assert.equal(countLogs(harness, `Stopping ${DEMO_INSTANCE}`), 1);
                 assert.equal(countLogs(harness, `Starting ${DEMO_INSTANCE}`), 1);
                 assert.equal((await harness.objects.getObjectAsync(DEMO_INSTANCE)).common.enabled, true);
-                assert.equal((await harness.states.getStateAsync('py-controller.0.adapters.slowdemo.ready')).val, true);
+                assert.equal(await demoState(harness, 'ready'), true);
             });
         });
 
@@ -169,6 +177,62 @@ testing.tests.integration(root, {
                 // the instance; if not, the note is what the next start goes by.
                 const note = await harness.objects.getObjectAsync('py-controller.0.info.installing');
                 assert.ok((await enabled()) || note.native.stoppedInstances[DEMO_INSTANCE]);
+            });
+        });
+
+        suite('a build that fails', getHarness => {
+            after(async function () {
+                this.timeout(30_000);
+                await removeDemo(getHarness());
+            });
+
+            it('is not repeated until the settings change', async function () {
+                this.timeout(240_000);
+                const harness = getHarness();
+
+                // Nothing can satisfy both, with or without a network.
+                await installDemo(harness, { userPackages: ['humanize==4.9.0', 'humanize>=4.10'] });
+                await harness.startAdapterAndWait(true);
+                assert.equal(countLogs(harness, 'Building environment for slowdemo'), 1);
+                assert.equal(countLogs(harness, 'Could not build the environment for slowdemo'), 1);
+                assert.match(await demoState(harness, 'status'), /^build failed for these settings: (?!Using).*humanize/);
+
+                // Any change to the instance leads to a new pass, which must not lead to a new build.
+                harness.clearLogs();
+                await addDemoInstance(harness, { userPackages: ['humanize>=4.10', 'humanize==4.9.0'], other: 1 });
+                await wait(5_000);
+                assert.equal(countLogs(harness, 'Building environment for slowdemo'), 0);
+                assert.equal(countLogs(harness, `Stopping ${DEMO_INSTANCE}`), 0);
+
+                await addDemoInstance(harness, { userPackages: [] });
+                while ((await demoState(harness, 'status')) !== 'ready') {
+                    await wait(250);
+                }
+                assert.equal(countLogs(harness, 'Building environment for slowdemo'), 1);
+            });
+        });
+
+        suite('an instance whose adapter is not installed here', getHarness => {
+            after(async function () {
+                this.timeout(30_000);
+                await removeDemo(getHarness());
+            });
+
+            it('is left alone', async function () {
+                this.timeout(120_000);
+                const harness = getHarness();
+
+                await addDemoInstance(harness);
+                await harness.startAdapterAndWait(true);
+                assert.equal(await demoState(harness, 'status'), 'not installed');
+                assert.equal(await demoState(harness, 'version'), '');
+
+                await addDemoInstance(harness, { other: 1 });
+                await wait(4_000);
+                assert.match((await rebuildDemo(harness)).error, /not installed on this host/);
+
+                assert.equal(countLogs(harness, 'Building environment for slowdemo'), 0);
+                assert.equal(countLogs(harness, `Stopping ${DEMO_INSTANCE}`), 0);
             });
         });
     },

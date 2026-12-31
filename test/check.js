@@ -19,6 +19,7 @@ const offline = async () => false;
 
 const adapter = (over = {}) => ({
     name: 'python',
+    installed: true,
     version: '0.0.1',
     envDir: path.join(writable, 'python'),
     interpreter: path.join(writable, 'python', 'venv', 'bin', 'python'),
@@ -87,6 +88,19 @@ describe('readiness check', () => {
 
         assert.equal(outcome.ok, true);
         assert.equal(findingFor(outcome, 'Adapter').severity, 'warning');
+    });
+
+    it('promises no environment for an adapter that is not installed here', async () => {
+        let probed = false;
+        const outcome = await runCheck({
+            ...base,
+            adapters: [adapter({ installed: false, version: '', ready: false })],
+            reachable: async () => (probed = true),
+        });
+
+        assert.equal(outcome.ok, true);
+        assert.match(findingFor(outcome, 'Adapter').detail, /^python: .*not installed on this host/);
+        assert.equal(probed, false, 'the check probed the network although nothing will be fetched');
     });
 
     it('reports a stale environment', async () => {

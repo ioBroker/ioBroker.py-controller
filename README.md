@@ -97,7 +97,7 @@ Without opening this adapter's configuration page:
 | `info.uvVersion`                         | which uv is in use, or empty when there is none                   |
 | `info.installing` / `info.installStatus` | an environment is being built, and what for                       |
 | `adapters.<name>.ready`                  | that adapter's environment is present and current                 |
-| `adapters.<name>.status`                 | `ready`, `missing`, `unstamped`, `stale (built for <version>)`, or why the last build failed |
+| `adapters.<name>.status`                 | `ready`, `missing`, `unstamped`, `stale (built for <version>)`, `not installed`, or why the last build failed |
 | `adapters.<name>.version`                | the installed adapter version                                     |
 | `adapters.<name>.sdkVersion`             | the `iobroker` SDK inside the environment                         |
 | `adapters.<name>.pythonVersion`          | the Python the environment was built with                         |
@@ -210,6 +210,7 @@ before.
 * (@GermanBluefox) Downloading uv and building an environment are limited in time, so one that hangs no longer blocks everything after it
 * (@GermanBluefox) Environments are built one after the other: rebuilding one by hand no longer starts a second, automatic build of the same environment
 * (@GermanBluefox) A failed environment build is no longer retried in a loop; it is retried when the adapter version, its dependencies or the userPackages change, or on manual rebuild (#45)
+* (@GermanBluefox) An instance whose adapter is not installed on this host is no longer stopped for a build that can only fail
 * (@GermanBluefox) Documented that userPackages apply to all instances of an adapter (#45)
 * (@GermanBluefox) No more warning about the directory with the downloaded uv
 * (@GermanBluefox) The states of an uninstalled adapter are kept if they have custom settings, e.g. for a history adapter
